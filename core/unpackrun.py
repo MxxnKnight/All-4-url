@@ -48,22 +48,29 @@ def _summary(name: str, sent: int, total: int,
     return text + "."
 
 
-async def _send_asis(client, chat_id, zip_path, caption, ujob, user_id):
+async def _send_asis(client, chat_id, zip_path, caption, ujob, user_id,
+                     force_document=None):
     """The fallback when nothing could be unzipped: the archive
     itself goes out as-is."""
     await send_files_split(client, chat_id, [zip_path], "uploader",
-                           caption=caption, job=ujob, user_id=user_id)
+                           caption=caption, job=ujob, user_id=user_id,
+                           force_document=force_document,
+                           document_all=bool(force_document))
 
 
 async def run_unpack(client, *, chat_id: int, zip_path: str,
                      job_dir: str, caption: str,
                      names, user_id, mode: str = "send",
                      label: str | None = None, reply_to=None,
-                     prompt_message=None) -> None:
+                     prompt_message=None,
+                     force_document=None) -> None:
     """Run one unpack job to completion (or failure/cancel).
 
     `names` is the set of archive entry names to extract, or None
     for everything. `mode` is "send", "asis" or "rezip".
+    `force_document` carries the per-link `-ud` override from the
+    link that brought the archive: True sends every extracted
+    file as a plain document, overriding the send-as setting.
     The job dir is deleted when the run ends, whatever happened.
     """
     name = os.path.basename(zip_path)
@@ -88,7 +95,8 @@ async def run_unpack(client, *, chat_id: int, zip_path: str,
         if mode == "asis":
             await ujob.edit("Uploading the archive…")
             await _send_asis(client, chat_id, zip_path, caption,
-                             ujob, user_id)
+                             ujob, user_id,
+                             force_document=force_document)
             await ujob.finish()
             return
         await ujob.edit("Unpacking…")
@@ -102,7 +110,8 @@ async def run_unpack(client, *, chat_id: int, zip_path: str,
         if mode == "rezip":
             await _run_rezip(client, chat_id, zip_path, job_dir,
                              caption, names, info, total,
-                             user_id, ujob)
+                             user_id, ujob,
+                             force_document=force_document)
             return
         extract_dir = os.path.join(job_dir, "extracted")
         # Tick-selected files only (v1.45.0): when the owner
@@ -156,7 +165,9 @@ async def run_unpack(client, *, chat_id: int, zip_path: str,
                         client, chat_id, [path],
                         "uploader", caption=file_caption,
                         job=ujob, user_id=user_id,
-                        progress_label=bar_label)
+                        progress_label=bar_label,
+                        force_document=force_document,
+                        document_all=bool(force_document))
                     sent_count += 1
                 except Exception as exc:
                     failed.append(f"{fname} ({exc})")
@@ -176,7 +187,8 @@ async def run_unpack(client, *, chat_id: int, zip_path: str,
                    if skipped else "")
                 + ".\nSending the zip itself as-is instead.")
             await _send_asis(client, chat_id, zip_path, caption,
-                             ujob, user_id)
+                             ujob, user_id,
+                             force_document=force_document)
             await ujob.finish(
                 f"📦 Nothing unzipped from "
                 f"{name} — sent the archive "
@@ -233,7 +245,8 @@ async def run_unpack(client, *, chat_id: int, zip_path: str,
 
 
 async def _run_rezip(client, chat_id, zip_path, job_dir, caption,
-                     names, info, total, user_id, ujob) -> None:
+                     names, info, total, user_id, ujob,
+                     force_document=None) -> None:
     """Extract the chosen files, pack them into one new zip and
     send that. Called with the job already registered."""
     name = os.path.basename(zip_path)
@@ -307,7 +320,8 @@ async def _run_rezip(client, chat_id, zip_path, job_dir, caption,
                if skipped else "")
             + ".\nSending the zip itself as-is instead.")
         await _send_asis(client, chat_id, zip_path, caption,
-                         ujob, user_id)
+                         ujob, user_id,
+                         force_document=force_document)
         await ujob.finish(
             f"📦 Nothing unzipped from {name} — sent the archive "
             f"as-is.")
@@ -336,7 +350,9 @@ async def _run_rezip(client, chat_id, zip_path, job_dir, caption,
     title = clean_display(name) or caption
     sent_paths = await send_files_split(
         client, chat_id, [new_zip], "uploader",
-        caption=f"{title} (selection)", job=ujob, user_id=user_id)
+        caption=f"{title} (selection)", job=ujob, user_id=user_id,
+        force_document=force_document,
+        document_all=bool(force_document))
     for sent in sent_paths:
         try:
             os.unlink(sent)

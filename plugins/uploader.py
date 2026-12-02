@@ -16,6 +16,11 @@ For any non-Telegram URL the owner sends, engines try in this order:
 
 Only one engine's success is needed; failures cascade to the next, and
 the final error message tells the owner what each engine said.
+
+A `-ud` argument right before a link (`-ud <link>`) uploads that
+link's files as plain documents, overriding the sender's whole
+"Send URL uploads as" setting for that link only (v1.51.21). In a
+multi-link message it binds to the next link only.
 """
 
 import asyncio
@@ -137,7 +142,8 @@ def _unzip_prompt_markup(job: dict) -> InlineKeyboardMarkup:
 
 
 async def _maybe_unzip_prompt(client: Client, chat_id: int, paths: list[str],
-                              caption: str, job_dir: str) -> bool:
+                              caption: str, job_dir: str,
+                              force_document=None) -> bool:
     """Intercept a single downloaded archive with an unpack prompt.
 
     Returns True when the prompt is on screen — the caller must
@@ -196,7 +202,8 @@ async def _maybe_unzip_prompt(client: Client, chat_id: int, paths: list[str],
            or os.path.basename(zip_path),
            "kind_label": kind_label, "size": os.path.getsize(zip_path),
            "total": info["total"], "count": info["count"],
-           "encrypted": info["encrypted"]}
+           "encrypted": info["encrypted"],
+           "force_document": force_document}
     PENDING_UNZIP[job_id] = job
     try:
         prompt_msg = await client.send_message(
@@ -217,7 +224,7 @@ _MAX_LISTED_FILES = 10
 
 
 async def _prompt_or_split(client, chat_id, paths, caption,
-                           job_dir, job=None):
+                           job_dir, job=None, force_document=None):
     """Ask to unpack a single archive BEFORE splitting it (v1.43.0).
 
     Returns (prompted, send_paths). A single archive within the
@@ -231,14 +238,16 @@ async def _prompt_or_split(client, chat_id, paths, caption,
     `job`, when given, is the split progress target (see core/jobs).
     """
     if await _maybe_unzip_prompt(client, chat_id, paths, caption,
-                                 job_dir):
+                                 job_dir,
+                                 force_document=force_document):
         return True, []
     return False, await splitter.maybe_split(
         paths, editor=job, status_msg=None)
 
 
 async def _deliver(client, message, paths, caption, job_dir, job,
-                   user_id, prompt=True, announce=True) -> bool:
+                   user_id, prompt=True, announce=True,
+                   force_document=None) -> bool:
     """The last step of every download flow: unpack prompt or send.
 
     Returns True when a prompt is on screen (pending). When a
@@ -252,6 +261,12 @@ async def _deliver(client, message, paths, caption, job_dir, job,
     the gallery/carousel flows' old silence before sending (the
     other flows say "Uploading…" first). Both only shape the
     normal path — collection mode ignores them.
+    `force_document` is the per-link `-ud` override: True sends
+    every resulting file as a plain document, whatever the
+    sender's send-as setting says; None follows the setting. It
+    rides into the unzip prompt's job too, so an archive brought
+    by a `-ud` link unpacks to documents. Collection mode
+    ignores it — the files go into the zip either way.
     """
     session = collect.active(user_id)
     if session is not None:
@@ -259,7 +274,8 @@ async def _deliver(client, message, paths, caption, job_dir, job,
         return False
     if prompt:
         prompted, paths = await _prompt_or_split(
-            client, message.chat.id, paths, caption, job_dir, job=job)
+            client, message.chat.id, paths, caption, job_dir, job=job,
+            force_document=force_document)
     else:
         prompted, paths = False, paths
     if not prompted:
@@ -267,7 +283,9 @@ async def _deliver(client, message, paths, caption, job_dir, job,
             await job.edit("Uploading…", force=True)
         await send_files_routed(client, message.chat.id, paths,
                                 "uploader", caption=caption,
-                                job=job, user_id=user_id)
+                                job=job, user_id=user_id,
+                                force_document=force_document,
+                                document_all=bool(force_document))
     return prompted
 
 
@@ -283,19 +301,42 @@ def _next_job_id() -> str:
 MAX_MULTI_LINKS = 10
 
 
+#: A link, optionally carrying the `-ud` argument right before it.
+#: The flag must stand alone (start of text or after whitespace)
+#: and sit directly before the link — `-ud` inside a URL or in
+#: prose further away never binds.
+_LINK_RE = re.compile(
+    r"(?<!\S)-ud\s+(https?://[^\s]+)|(https?://[^\s]+)")
+
+
+def _extract_link_specs(message: Message) -> list[tuple[str, bool | None]]:
+    """Every uploadable URL with its per-link override, in order.
+
+    Returns (url, force_document) pairs: True when the link was
+    written as `-ud <link>` (upload as document, overriding the
+    sender's send-as setting for that link only), else None
+    (follow the setting). De-duplicated by URL — if the same
+    link appears both ways, the `-ud` one wins. Telegram links
+    are skipped — the restricted plugin owns those, and a `-ud`
+    before one is spent on it, never carried to the next link.
+    """
+    specs: dict[str, bool | None] = {}
+    for match in _LINK_RE.finditer(message.text or ""):
+        flagged = match.group(1) is not None
+        url = (match.group(1) or match.group(2)).rstrip(").,>]\"'")
+        if "t.me/" in url or "telegram.me/" in url:
+            continue
+        if url not in specs or flagged:
+            specs[url] = True if flagged else specs.get(url)
+    return list(specs.items())
+
+
 def _extract_urls(message: Message) -> list[str]:
     """Every uploadable URL in the message, in order, de-duplicated.
 
     Telegram links are skipped — the restricted plugin owns those.
     """
-    urls: list[str] = []
-    for match in URL_RE.finditer(message.text or ""):
-        url = match.group(0).rstrip(").,>]\"'")
-        if "t.me/" in url or "telegram.me/" in url:
-            continue
-        if url not in urls:
-            urls.append(url)
-    return urls
+    return [url for url, _force in _extract_link_specs(message)]
 
 
 def _extract_url(message: Message) -> str | None:
@@ -561,7 +602,7 @@ async def joinzip_cmd(client: Client, message: Message):
 # ---------------------------------------------------------------- Terabox UI
 
 async def _terabox_flow(client: Client, message: Message, url: str,
-                        job) -> bool:
+                        job, force_document=None) -> bool:
     """Returns True when a file picker was shown (job not finished yet)."""
     files = await terabox.list_files(url)
     if len(files) == 1:
@@ -570,10 +611,12 @@ async def _terabox_flow(client: Client, message: Message, url: str,
         return await _terabox_download(
             client, message, url, 0, files[0], job,
             big_file=(files[0].get("size") or 0) > config.MAX_FILE_SIZE,
-            user_id=message.from_user.id if message.from_user else None)
+            user_id=message.from_user.id if message.from_user else None,
+            force_document=force_document)
     job_id = _next_job_id()
     PENDING[job_id] = {"type": "terabox", "url": url, "chat_id": message.chat.id,
-                       "origin_chat": message.chat.id, "origin_msg": message.id}
+                       "origin_chat": message.chat.id, "origin_msg": message.id,
+                       "force_document": force_document}
     buttons = [
         [InlineKeyboardButton(
             f"{f['name'][:40]} · {human_bytes(f['size'])}",
@@ -595,7 +638,8 @@ async def _terabox_flow(client: Client, message: Message, url: str,
 
 
 async def _terabox_download(client, message, url, index, info, job,
-                          big_file=False, user_id=None):
+                          big_file=False, user_id=None,
+                          force_document=None):
     async with JOB_SEMAPHORE:
         job_dir = make_job_dir()
         started = time.time()
@@ -617,7 +661,8 @@ async def _terabox_download(client, message, url, index, info, job,
                 prompted = await _deliver(
                     client, message, [path],
                     f"Terabox · {info['name'] if info else ''}",
-                    job_dir, job, user_id)
+                    job_dir, job, user_id,
+                    force_document=force_document)
         finally:
             if not prompted:
                 cleanup_dir(job_dir)
@@ -648,7 +693,8 @@ def _gdflix_telegram_choice(info: dict) -> dict | None:
 
 async def _custom_flow(client: Client, message: Message, url: str,
                        job, site, offer_telegram: bool = True,
-                       user_id: int | None = None) -> bool:
+                       user_id: int | None = None,
+                       force_document=None) -> bool:
     """A registered custom-site extractor (see site_registry).
 
     Returns True when a prompt is on screen (job pending),
@@ -718,7 +764,8 @@ async def _custom_flow(client: Client, message: Message, url: str,
                         "title": info.get("title", "")[:200],
                         "origin_chat": message.chat.id,
                         "origin_msg": message.id,
-                        "telegram": choice}
+                        "telegram": choice,
+                        "force_document": force_document}
                     title = info.get("title", "")[:120]
                     total = info.get("approx_size") or 0
                     have = len(choice["links"])
@@ -758,7 +805,8 @@ async def _custom_flow(client: Client, message: Message, url: str,
                     cancel_check=lambda: job.cancelled)
                 prompted = await _deliver(
                     client, message, paths,
-                    info.get("title", "")[:200], job_dir, job, user_id)
+                    info.get("title", "")[:200], job_dir, job, user_id,
+                    force_document=force_document)
         finally:
             if not prompted:
                 cleanup_dir(job_dir)
@@ -768,7 +816,8 @@ async def _custom_flow(client: Client, message: Message, url: str,
 # ---------------------------------------------------------------- yt-dlp flow
 
 async def _ytdlp_flow(client: Client, message: Message, url: str,
-                      job, ask_format: bool = True) -> bool:
+                      job, ask_format: bool = True,
+                      force_document=None) -> bool:
     """extract_info first; ask which format when there is a real choice.
 
     Returns True when a format picker was shown (job not finished yet)."""
@@ -783,7 +832,8 @@ async def _ytdlp_flow(client: Client, message: Message, url: str,
                            "chat_id": message.chat.id, "title": title,
                            "formats": formats,
                            "origin_chat": message.chat.id,
-                           "origin_msg": message.id}
+                           "origin_msg": message.id,
+                           "force_document": force_document}
         buttons = [[InlineKeyboardButton(
             "⭐ Best quality", callback_data=f"fmt:{job_id}:best")]]
         for fmt in formats[:5]:
@@ -812,12 +862,13 @@ async def _ytdlp_flow(client: Client, message: Message, url: str,
         client, message, url, title, job,
         big_file=bool(formats)
         and (formats[0].get("filesize") or 0) > config.MAX_FILE_SIZE,
-        user_id=message.from_user.id if message.from_user else None)
+        user_id=message.from_user.id if message.from_user else None,
+        force_document=force_document)
 
 
 async def _ytdlp_download(client, message, url, title, job,
                           format_id=None, audio_only=False, big_file=False,
-                          user_id=None):
+                          user_id=None, force_document=None):
     async with JOB_SEMAPHORE:
         job_dir = make_job_dir()
         started = time.time()
@@ -835,7 +886,8 @@ async def _ytdlp_download(client, message, url, title, job,
                                        cancel_check=lambda: job.cancelled)
                 prompted = await _deliver(
                     client, message, paths, title[:200],
-                    job_dir, job, user_id)
+                    job_dir, job, user_id,
+                    force_document=force_document)
         finally:
             if not prompted:
                 cleanup_dir(job_dir)
@@ -844,7 +896,7 @@ async def _ytdlp_download(client, message, url, title, job,
 
 # ---------------------------------------------------------------- fallbacks
 
-async def _gallery_flow(client, message, url, job):
+async def _gallery_flow(client, message, url, job, force_document=None):
     async with JOB_SEMAPHORE:
         job_dir = make_job_dir()
         prompted = False
@@ -858,14 +910,15 @@ async def _gallery_flow(client, message, url, job):
             prompted = await _deliver(
                 client, message, paths, url, job_dir, job,
                 message.from_user.id if message.from_user else None,
-                announce=False)
+                announce=False, force_document=force_document)
         finally:
             if not prompted:
                 cleanup_dir(job_dir)
         return prompted
 
 
-async def _direct_flow(client, message, url, info, job):
+async def _direct_flow(client, message, url, info, job,
+                       force_document=None):
     async with JOB_SEMAPHORE:
         job_dir = make_job_dir()
         started = time.time()
@@ -884,7 +937,8 @@ async def _direct_flow(client, message, url, info, job):
                 prompted = await _deliver(
                     client, message, [path],
                     info.get("filename", ""), job_dir, job,
-                    message.from_user.id if message.from_user else None)
+                    message.from_user.id if message.from_user else None,
+                    force_document=force_document)
         finally:
             if not prompted:
                 cleanup_dir(job_dir)
@@ -892,7 +946,7 @@ async def _direct_flow(client, message, url, info, job):
 
 
 async def _scrape_flow(client, message, url, job,
-                   force_browser=False):
+                   force_browser=False, force_document=None):
     """Static scrape, data: playlist, then the browser — unless
     force_browser (/browser command) skips straight to the browser."""
     async with JOB_SEMAPHORE:
@@ -991,14 +1045,16 @@ async def _scrape_flow(client, message, url, job,
                         paths = await _download_media(media_url)
             prompted = await _deliver(
                 client, message, paths, url, job_dir, job,
-                message.from_user.id if message.from_user else None)
+                message.from_user.id if message.from_user else None,
+                force_document=force_document)
         finally:
             if not prompted:
                 cleanup_dir(job_dir)
         return prompted
 
 
-async def _instagram_carousel(client, message, url, job) -> bool:
+async def _instagram_carousel(client, message, url, job,
+                              force_document=None) -> bool:
     """Image posts: yt-dlp metadata carries every carousel image URL."""
     try:
         info = await extract_info(url, ignore_no_formats=True)
@@ -1019,7 +1075,8 @@ async def _instagram_carousel(client, message, url, job) -> bool:
             await _deliver(client, message, paths, url, job_dir, job,
                            message.from_user.id
                            if message.from_user else None,
-                           prompt=False, announce=False)
+                           prompt=False, announce=False,
+                           force_document=force_document)
             return True
         finally:
             cleanup_dir(job_dir)
@@ -1036,21 +1093,22 @@ async def browser_cmd(client: Client, message: Message):
             "`/browser` can't run. On a host with it installed, try "
             "again.")
         return
-    urls = _extract_urls(message)
-    if not urls:
+    specs = _extract_link_specs(message)
+    if not specs:
         await message.reply_text(
             "Usage: `/browser <link>` — I'll open the page in a real "
             "browser and download the video it loads (or shows after "
-            "its play button is clicked).")
+            "its play button is clicked). Add `-ud` before the link "
+            "to upload it as a document.")
         return
-    urls = urls[:MAX_MULTI_LINKS]
-    total = len(urls)
-    for i, url in enumerate(urls, 1):
+    specs = specs[:MAX_MULTI_LINKS]
+    for url, force_document in specs:
         job = await jobs.register(
             client, message.chat.id, _job_label(url), reply_to=message)
         try:
             await _scrape_flow(client, message, url, job,
-                               force_browser=True)
+                               force_browser=True,
+                               force_document=force_document)
         except JobCancelled:
             await job.fail("⏹ Cancelled.")
         except scrape.ScrapeError as exc:
@@ -1071,16 +1129,19 @@ async def browser_cmd(client: Client, message: Message):
                    & admin_only)
 async def gallery_cmd(client: Client, message: Message):
     """Manual override: run gallery-dl on the link, nothing else."""
-    url = _extract_url(message)
-    if not url:
+    specs = _extract_link_specs(message)
+    if not specs:
         await message.reply_text(
             "Usage: `/gallery <link>` — I'll fetch it with gallery-dl "
-            "only (galleries, image posts, multi-image pages).")
+            "only (galleries, image posts, multi-image pages). Add "
+            "`-ud` before the link to upload it as a document.")
         return
+    url, force_document = specs[0]
     job = await jobs.register(client, message.chat.id,
                               _job_label(url), reply_to=message)
     try:
-        await _gallery_flow(client, message, url, job)
+        await _gallery_flow(client, message, url, job,
+                            force_document=force_document)
     except JobCancelled:
         await job.fail("⏹ Cancelled.")
     except gallery_engine.GalleryError as exc:
@@ -1110,10 +1171,13 @@ def _job_label(url: str) -> str:
 
 
 async def _run_links(client: Client, message: Message,
-                     urls: list[str]) -> None:
+                     urls) -> None:
     """Run links through _dispatch, one shared progress line each.
 
-    Shared by url_handler (links in a chat message) and the .txt
+    `urls` holds plain URL strings (the .txt handler) or
+    (url, force_document) pairs from _extract_link_specs — the
+    `-ud` override rides with its own link only. Shared by
+    url_handler (links in a chat message) and the .txt
     file handler (plugins/filetolink.py): one after another — each
     link is a full download + upload job, and running them in
     parallel would fight over the 2 CPUs and the job slots. A
@@ -1126,11 +1190,14 @@ async def _run_links(client: Client, message: Message,
     the source message — "pending" and "cancelled" get none.
     """
     outcomes = []
-    for url in urls:
+    for item in urls:
+        url, force_document = item if isinstance(item, tuple) \
+            else (item, None)
         job = await jobs.register(client, message.chat.id,
                                   _job_label(url), reply_to=message)
         try:
-            outcome = await _dispatch(client, message, url, job)
+            outcome = await _dispatch(client, message, url, job,
+                                      force_document=force_document)
         finally:
             await job.finish()
         outcomes.append(outcome)
@@ -1153,20 +1220,20 @@ async def _run_links(client: Client, message: Message,
                                        "vidsplit", "browser", "gallery",
                                        "joinzip", "upzip"]))
 async def url_handler(client: Client, message: Message):
-    urls = _extract_urls(message)
-    if not urls:
+    specs = _extract_link_specs(message)
+    if not specs:
         return
     await react(message, "👀")
-    if len(urls) > MAX_MULTI_LINKS:
+    if len(specs) > MAX_MULTI_LINKS:
         await message.reply_text(
             f"Taking the first {MAX_MULTI_LINKS} links — the rest were "
             "skipped. Send them in another message.")
-        urls = urls[:MAX_MULTI_LINKS]
-    await _run_links(client, message, urls)
+        specs = specs[:MAX_MULTI_LINKS]
+    await _run_links(client, message, specs)
 
 
 async def _upage_local_flow(client: Client, message: Message, url: str,
-                            job) -> str:
+                            job, force_document=None) -> str:
     """Upload a web-upload file to Telegram from the disk copy.
 
     The link is single-use by design: the file is deleted the moment
@@ -1237,7 +1304,9 @@ async def _upage_local_flow(client: Client, message: Message, url: str,
             await send_files_routed(client, target_chat, [path],
                                     "uploader", caption=name, job=job,
                                     user_id=message.from_user.id
-                                    if message.from_user else None)
+                                    if message.from_user else None,
+                                    force_document=force_document,
+                                    document_all=bool(force_document))
         else:
             # Tell the owner who sent it, before the file itself,
             # so the file does not arrive anonymously.
@@ -1249,7 +1318,9 @@ async def _upage_local_flow(client: Client, message: Message, url: str,
             except Exception:
                 pass
             await send_files(client, target_chat, [path], caption=name,
-                             job=job)
+                             job=job,
+                             force_document=bool(force_document),
+                             document_all=bool(force_document))
     except JobCancelled:
         await job.fail("⏹ Cancelled.")
         return "cancelled"
@@ -1267,12 +1338,15 @@ async def _upage_local_flow(client: Client, message: Message, url: str,
 
 
 async def _dispatch(client: Client, message: Message, url: str,
-                    job) -> str:
+                    job, force_document=None) -> str:
     """Run the resolver chain.
 
     Returns "done" | "pending" | "failed" | "blocked" (bandwidth cap)
     | "cancelled" (stopped by the owner). `job` is the shared
-    progress line for this link (see core/jobs).
+    progress line for this link (see core/jobs). `force_document`
+    is this link's `-ud` override (True = upload as document,
+    whatever the send-as setting says; None = follow it) and is
+    handed to whichever engine ends up delivering the files.
     """
     if stats.bandwidth_blocked():
         await job.fail(stats.bandwidth_pause_text())
@@ -1287,12 +1361,16 @@ async def _dispatch(client: Client, message: Message, url: str,
             base = urlparse(config.BASE_URL)
             if parsed.netloc == base.netloc \
                     and parsed.path.startswith("/u/"):
-                return await _upage_local_flow(client, message, url, job)
+                return await _upage_local_flow(
+                    client, message, url, job,
+                    force_document=force_document)
 
         # 1) Terabox gets its own extractor, always first for its domains.
         if terabox.is_terabox_url(url):
             try:
-                picker = await _terabox_flow(client, message, url, job)
+                picker = await _terabox_flow(
+                    client, message, url, job,
+                    force_document=force_document)
                 return "pending" if picker else "done"
             except SizeBlocked as exc:
                 await job.fail(f"❌ {exc}")
@@ -1306,8 +1384,9 @@ async def _dispatch(client: Client, message: Message, url: str,
         site = site_registry.match(url)
         if site:
             try:
-                prompted = await _custom_flow(client, message, url,
-                                              job, site)
+                prompted = await _custom_flow(
+                    client, message, url, job, site,
+                    force_document=force_document)
                 return "pending" if prompted else "done"
             except SizeBlocked as exc:
                 await job.fail(f"❌ {exc}")
@@ -1328,10 +1407,14 @@ async def _dispatch(client: Client, message: Message, url: str,
 
         # 2) Instagram photo posts are images, not videos.
         if is_post:
-            if await _instagram_carousel(client, message, url, job):
+            if await _instagram_carousel(
+                    client, message, url, job,
+                    force_document=force_document):
                 return "done"
             try:
-                prompted = await _gallery_flow(client, message, url, job)
+                prompted = await _gallery_flow(
+                    client, message, url, job,
+                    force_document=force_document)
                 return "pending" if prompted else "done"
             except Exception as exc:
                 errors.append(f"gallery-dl: {exc}")
@@ -1347,8 +1430,9 @@ async def _dispatch(client: Client, message: Message, url: str,
                 await job.fail(f"❌ {exc}")
                 return "failed"
             try:
-                prompted = await _direct_flow(client, message, url, direct_info,
-                                              job)
+                prompted = await _direct_flow(
+                    client, message, url, direct_info, job,
+                    force_document=force_document)
                 return "pending" if prompted else "done"
             except Exception as exc:
                 errors.append(f"direct: {exc}")
@@ -1361,7 +1445,8 @@ async def _dispatch(client: Client, message: Message, url: str,
                 client, message, url, job,
                 ask_format=not is_reel and collect.active(
                     message.from_user.id
-                    if message.from_user else None) is None)
+                    if message.from_user else None) is None,
+                force_document=force_document)
             return "pending" if picker else "done"
         except SizeBlocked as exc:
             await job.fail(f"❌ {exc}")
@@ -1372,7 +1457,9 @@ async def _dispatch(client: Client, message: Message, url: str,
         # 5) gallery-dl also covers many video-page galleries as backup.
         if not is_post:
             try:
-                prompted = await _gallery_flow(client, message, url, job)
+                prompted = await _gallery_flow(
+                    client, message, url, job,
+                    force_document=force_document)
                 return "pending" if prompted else "done"
             except SizeBlocked as exc:
                 # A file gallery-dl downloaded turned out too big to
@@ -1386,7 +1473,9 @@ async def _dispatch(client: Client, message: Message, url: str,
         # 6) Last resort: scrape the page's meta tags — and, if the
         # static HTML holds nothing, a real browser.
         try:
-            prompted = await _scrape_flow(client, message, url, job)
+            prompted = await _scrape_flow(
+                client, message, url, job,
+                force_document=force_document)
             return "pending" if prompted else "done"
         except SizeBlocked as exc:
             await job.fail(f"❌ {exc}")
@@ -1548,7 +1637,8 @@ async def unzip_callback(client: Client, query: CallbackQuery):
         client, chat_id=job["chat_id"], zip_path=zip_path,
         job_dir=job_dir, caption=job["caption"], names=names,
         user_id=user_id, mode=mode, label=label,
-        reply_to=query.message, prompt_message=query.message)
+        reply_to=query.message, prompt_message=query.message,
+        force_document=job.get("force_document"))
 
 
 @Client.on_callback_query(filters.regex(r"^(fmt|tera):"))
@@ -1599,7 +1689,8 @@ async def format_callback(client: Client, query: CallbackQuery):
                 index, info, live,
                 big_file=bool(info)
                 and (info.get("size") or 0) > config.MAX_FILE_SIZE,
-                user_id=user_id)
+                user_id=user_id,
+                force_document=job.get("force_document"))
         else:
             choice = parts[2]
             picked = _check_picked_format(job, choice)
@@ -1610,7 +1701,8 @@ async def format_callback(client: Client, query: CallbackQuery):
                 audio_only=choice == "audio",
                 big_file=bool(picked)
                 and (picked.get("filesize") or 0) > config.MAX_FILE_SIZE,
-                user_id=user_id)
+                user_id=user_id,
+                force_document=job.get("force_document"))
         if prompted:
             # Unzip prompt is on screen; the unzip callback will
             # finish (and react to) the job. Do not mark it done yet.
@@ -1702,9 +1794,10 @@ async def gdflix_callback(client: Client, query: CallbackQuery):
     try:
         if site is None:
             raise ValueError("no extractor matches this link anymore")
-        prompted = await _custom_flow(client, fake_message, job["url"],
-                                      live, site, offer_telegram=False,
-                                      user_id=user_id)
+        prompted = await _custom_flow(
+            client, fake_message, job["url"], live, site,
+            offer_telegram=False, user_id=user_id,
+            force_document=job.get("force_document"))
         if prompted:
             # Unzip prompt is on screen; the unzip callback will
             # finish (and react to) the job. Do not mark it done yet.

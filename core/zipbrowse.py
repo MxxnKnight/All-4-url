@@ -457,7 +457,8 @@ async def api_send(request: web.Request) -> web.Response:
     loop.create_task(run_unpack(
         bot, chat_id=job["chat_id"], zip_path=job["path"],
         job_dir=job["job_dir"], caption=job["caption"], names=names,
-        user_id=config.OWNER_ID, mode=mode))
+        user_id=config.OWNER_ID, mode=mode,
+        force_document=job.get("force_document")))
     log.info("zip browser: %s started for %d files (%s)",
              mode, len(indices), job["path"])
     return web.json_response({"ok": True, "mode": mode,

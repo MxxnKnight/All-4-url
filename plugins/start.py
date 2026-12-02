@@ -57,6 +57,8 @@ SECTION_UPLOADER = """📥 **URL Uploader**
 
 Just send any link in this chat — or several links in one message,
 and I'll download them one after another (up to 10 at a time).
+Put `-ud` right before a link (`-ud <link>`) to upload that link
+as a document, overriding your send-as setting for that link only.
 All running downloads share ONE progress message, with a ⏹ Stop
 button per job — tap it to cancel that download.
 For bigger batches, send me a .txt file with one link per line

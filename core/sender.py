@@ -362,7 +362,7 @@ async def send_file(client, chat_id: int, path: str, caption: str = "",
                     status_msg=None, progress_cb=None,
                     force_document: bool = False, job=None,
                     progress_label: str | None = None,
-                    reply_markup=None):
+                    reply_markup=None, document_all: bool = False):
     """Send one local file as video / photo / audio / document.
 
     Returns the sent Message (or None if the client returned nothing).
@@ -378,7 +378,9 @@ async def send_file(client, chat_id: int, path: str, caption: str = "",
     showed up on moon's phone).
     `force_document` sends a video as a plain file instead (the
     /destination "Send URL uploads as" setting); photos, audio and
-    split parts are unaffected.
+    split parts are unaffected. `document_all` is the stronger
+    per-link `-ud` override: every resulting file, whatever its
+    kind, goes out as a plain document.
     `job`, when given (a core.jobs.Job), replaces the status message
     as the progress target AND makes the send cancellable: a Stop
     tap raises StopTransmission from the upload progress callback
@@ -386,9 +388,10 @@ async def send_file(client, chat_id: int, path: str, caption: str = "",
     JobCancelled so the flow unwinds."""
     if job is not None:
         job.check_cancelled()
-    kind = guess_kind(path)
+    kind = "document" if document_all else guess_kind(path)
     meta: dict = {}
-    if kind in ("document", "video") and not force_document:
+    if kind in ("document", "video") and not force_document \
+            and not document_all:
         # Trust the CONTENT, not the extension (v1.44.0): a video
         # wearing a wrong/no extension (or an unknown MIME in this
         # container) would leave as a document, an audio file with
@@ -511,12 +514,15 @@ async def send_files(client, chat_id: int, paths: list[str], caption: str = "",
                      progress_cb=None,
                      force_document: bool = False, job=None,
                      progress_label: str | None = None,
-                     reply_markup=None) -> list:
+                     reply_markup=None,
+                     document_all: bool = False) -> list:
     """Send a job's resulting files; returns the sent Messages.
 
     `force_document` sends videos as plain files instead (the
     /destination "Send URL uploads as" setting); photos, audio and
-    split parts are unaffected.
+    split parts are unaffected. `document_all` (the per-link `-ud`
+    override) sends every resulting file as a plain document, in
+    the order given — no photo albums.
 
     Photo sets (carousels, gallery dumps) go out as media groups of up to
     10; everything else is sent one by one — except split .001/.002
@@ -596,7 +602,8 @@ async def send_files(client, chat_id: int, paths: list[str], caption: str = "",
                                if progress_cb is not None else None,
                                force_document=force_document, job=job,
                                progress_label=progress_label,
-                               reply_markup=reply_markup)
+                               reply_markup=reply_markup,
+                               document_all=document_all)
         if sent is not None:
             sent_all.append(sent)
         if mediainfo_button and len(sent_all) == 1:
@@ -604,8 +611,12 @@ async def send_files(client, chat_id: int, paths: list[str], caption: str = "",
         stats.record_paths("uploaded", paths)
         return sent_all
 
-    photos = [p for p in paths if guess_kind(p) == "photo"]
-    others = [p for p in paths if guess_kind(p) != "photo"]
+    if document_all:
+        photos = []
+        others = list(paths)
+    else:
+        photos = [p for p in paths if guess_kind(p) == "photo"]
+        others = [p for p in paths if guess_kind(p) != "photo"]
     first = True
 
     for i in range(0, len(photos), 10):
@@ -618,7 +629,8 @@ async def send_files(client, chat_id: int, paths: list[str], caption: str = "",
                                    progress_cb=_per_file(sent_bytes)
                                    if progress_cb is not None else None,
                                    force_document=force_document, job=job,
-                                   progress_label=progress_label)
+                                   progress_label=progress_label,
+                                   document_all=document_all)
             if sent is not None:
                 sent_all.append(sent)
         else:
@@ -719,7 +731,8 @@ async def send_files(client, chat_id: int, paths: list[str], caption: str = "",
                                progress_cb=_per_file(sent_bytes)
                                if progress_cb is not None else None,
                                force_document=force_document, job=job,
-                               progress_label=progress_label)
+                               progress_label=progress_label,
+                               document_all=document_all)
         if sent is not None:
             sent_all.append(sent)
         if progress_cb is not None or group_editor is not None:
@@ -738,7 +751,9 @@ async def send_files_split(bot_client, chat_id: int, paths: list[str],
                            feature: str, caption: str = "",
                            status_msg=None, job=None,
                            user_id=None,
-                           progress_label: str | None = None) -> list[str]:
+                           progress_label: str | None = None,
+                           force_document: bool | None = None,
+                           document_all: bool = False) -> list[str]:
     """Split oversize files, then send_files_routed().
 
     Every file over Telegram's cap is chopped into .001/.002
@@ -766,7 +781,9 @@ async def send_files_split(bot_client, chat_id: int, paths: list[str],
     await send_files_routed(bot_client, chat_id, send_paths, feature,
                             caption=caption, status_msg=status_msg,
                             job=job, user_id=user_id,
-                            progress_label=progress_label)
+                            progress_label=progress_label,
+                            force_document=force_document,
+                            document_all=document_all)
     return send_paths
 
 
@@ -777,7 +794,8 @@ async def send_files_routed(bot_client, chat_id: int, paths: list[str],
                             force_document: bool | None = None,
                             job=None, user_id=None,
                             progress_label: str | None = None,
-                            reply_markup=None) -> list:
+                            reply_markup=None,
+                            document_all: bool = False) -> list:
     """send_files() to the destination chosen for `feature`.
 
     Destinations (core/settings.py, /destination command):
@@ -795,6 +813,8 @@ async def send_files_routed(bot_client, chat_id: int, paths: list[str],
     "uploader" has one, everything else sends videos as video.
     An explicit True/False overrides the setting (live recordings
     and samples always pass False: they are meant to be watched).
+    `document_all` (the per-link `-ud` override) forces every
+    resulting file out as a plain document, whatever its kind.
     `job`, when given, is the progress target + cancel handle
     (see send_files). `user_id`, when given, picks that user's own
     destination/send-as settings (v1.45.0); without it the shared
@@ -805,7 +825,9 @@ async def send_files_routed(bot_client, chat_id: int, paths: list[str],
 
     if job is not None:
         job.check_cancelled()
-    if force_document is None:
+    if document_all:
+        force_document = True
+    elif force_document is None:
         force_document = settings.get_send_as(feature, user_id) \
             == "document"
     if settings.get_dest(feature, user_id) == "saved":
@@ -819,11 +841,13 @@ async def send_files_routed(bot_client, chat_id: int, paths: list[str],
                                     mediainfo_button=False,
                                     force_document=force_document,
                                     job=job,
-                                    progress_label=progress_label)
+                                    progress_label=progress_label,
+                                    document_all=document_all)
     return await send_files(bot_client, chat_id, paths, caption=caption,
                             status_msg=status_msg,
                             mediainfo_button=mediainfo_button,
                             force_document=force_document,
                             job=job,
                             progress_label=progress_label,
-                            reply_markup=reply_markup)
+                            reply_markup=reply_markup,
+                            document_all=document_all)

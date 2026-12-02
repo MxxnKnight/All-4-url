@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.17** (2026-11-28).
+- **Current version: v1.51.21** (2026-12-02).
 
 ## How moon works — the contract
 
@@ -286,6 +286,35 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-02) — v1.51.21
+
+- v1.51.21 (moon, 2026-12-02): per-link `-ud` argument. Writing
+  `-ud <link>` uploads that link's files as plain documents,
+  overriding the sender's whole "Send URL uploads as" setting
+  for that link only; in a multi-link message it binds to the
+  next link only (the flag must stand alone and sit directly
+  before the link — `-ud` inside a URL or in prose never binds,
+  and a flag before a t.me link is spent on it). Duplicate link
+  sent both ways: `-ud` wins. Implementation:
+  `_extract_link_specs` in plugins/uploader.py returns
+  (url, force_document) pairs; the flag threads through
+  `_run_links`/`_dispatch`/every flow into `_deliver`, and is
+  stored in every pending picker (quality, Terabox, gdflix,
+  unzip) so a button tap keeps it; core/unpackrun +
+  core/zipbrowse carry it for archives. Sender gains
+  `document_all` (stronger than the setting's force_document,
+  which only demotes videos): every resulting file of a `-ud`
+  link — video, photo, audio — goes out as a document, in
+  order, no photo albums. Also works with `/browser -ud <link>`
+  and `/gallery -ud <link>`. Collection mode ignores it (files
+  go into the zip). Help text updated (plugins/start.py).
+  Tests: test_v1531.py 24/24 (parser, sender, deliver, pickers,
+  callbacks, archive unpack, zip browser); test_v1453 17/17;
+  test_v1524/v1526/v1480 fail only their version pins.
+  NOTE: deploying v1.51.21 also deploys v1.51.19/v1.51.20
+  (OnlyFans/Fansly, dormant without moon's cookies/token) —
+  the Space was still on v1.51.17 before this.
 
 ## Current status (2026-11-28) — v1.51.20
 
