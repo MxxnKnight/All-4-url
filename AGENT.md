@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.21** (2026-12-02).
+- **Current version: v1.51.22** (2026-12-05).
 
 ## How moon works — the contract
 
@@ -286,6 +286,30 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-05) — v1.51.22
+
+- v1.51.22 (moon, 2026-12-05): Google Images share links work.
+  Long-press Copy link now gives an encrypted-tbn thumbnail link
+  (low quality — moon explicitly rejected thumbnail support, do
+  not add it). The preview Share -> Copy route gives
+  share.google/<code> (or share.google/images/<code>), which
+  every engine answered Unsupported URL / captcha. New
+  core/extractors/google_share.py: share.google and
+  google.com/imgres links resolve to {image_url, source_url} —
+  imgres from its imgurl/imgrefurl params, share links by
+  fetching Google's result page once and reading og:image
+  (content-first meta order) plus the most-repeated external
+  href as the source page. Uploader flow downloads og:image
+  when it really is an image (extension from mime, so it lands
+  as a photo); when og:image only redirects to the source page
+  (Instagram lookaside does), the source page goes through the
+  normal chain (IG post -> carousel/gallery). Verified against
+  moon's live share link (IG source C8bU6nyyCYa) parser-side;
+  tests test_v1532.py 17/17, test_v1453 17/17, test_v1531
+  fails only its version pin. Device proof pending: moon
+  re-sending the share link (IG source may still need his
+  Instagram cookies).
 
 ## Current status (2026-12-02) — v1.51.21
 

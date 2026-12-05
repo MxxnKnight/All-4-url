@@ -2,6 +2,8 @@
 
 For any non-Telegram URL the owner sends, engines try in this order:
 
+  Google share link   -> source image / source page inside it
+                         (core/extractors/google_share, v1.51.22)
   Terabox domain      -> custom Terabox extractor (core/extractors/terabox)
   Instagram /p/ post  -> yt-dlp metadata pass (carousel images)
                          -> gallery-dl -> yt-dlp -> scrape
@@ -35,8 +37,8 @@ from pyrogram.types import (CallbackQuery, InlineKeyboardButton,
                             InlineKeyboardMarkup, Message, WebAppInfo)
 
 import config
-from core.extractors import (browser_scan, gallery_engine, scrape,
-                             site_registry, terabox)
+from core.extractors import (browser_scan, gallery_engine, google_share,
+                             scrape, site_registry, terabox)
 from core import (collect, jobs, splitter, stats, unpackrun, unzip,
                   upage, zipbrowse)
 from core.filename_parser import clean_display
@@ -1337,6 +1339,68 @@ async def _upage_local_flow(client: Client, message: Message, url: str,
     return "done"
 
 
+_IMAGE_MIME_EXTS = {
+    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+    "image/gif": ".gif", "image/avif": ".avif", "image/bmp": ".bmp",
+}
+_GENERIC_IMAGE_STEMS = {"image", "images", "crawler", "media",
+                        "download", "file", "photo"}
+
+
+def _image_filename(info: dict) -> str:
+    """A photo filename for a Google share image.
+
+    og:image addresses often have no extension (…/crawler/?media_id=…)
+    — saved as-is the file would arrive as a document, not a photo.
+    The extension comes from the probed mime type instead.
+    """
+    name = info.get("filename") or "image"
+    stem, ext = os.path.splitext(name)
+    if ext.lower() in _IMAGE_MIME_EXTS.values():
+        return name
+    if not stem or stem.lower() in _GENERIC_IMAGE_STEMS:
+        stem = "image"
+    return stem + _IMAGE_MIME_EXTS.get(info.get("mime") or "", ".jpg")
+
+
+async def _google_share_flow(client, message, url, job,
+                             force_document=None) -> str:
+    """share.google / imgres link -> the image inside it.
+
+    Downloads og:image when it really is an image file. When it
+    only redirects to the source page (Instagram's lookaside URL
+    does), the source page goes through the normal chain instead,
+    so an Instagram post still gets the carousel/gallery route.
+    Returns a _dispatch outcome string.
+    """
+    await job.edit("Opening the Google image link…")
+    found = await google_share.resolve(url)
+    image_url = found.get("image_url")
+    source_url = found.get("source_url")
+    if image_url:
+        info = await check_direct(image_url)
+        if info and (info.get("mime") or "").startswith("image/"):
+            info = dict(info, filename=_image_filename(info))
+            try:
+                check_size(info.get("size") or 0, info["filename"],
+                           allow_split=True)
+                prompted = await _direct_flow(
+                    client, message, image_url, info, job,
+                    force_document=force_document)
+                return "pending" if prompted else "done"
+            except (JobCancelled, SizeBlocked):
+                raise
+            except Exception:
+                if not source_url:
+                    raise
+                # Image address died — the source page gets its turn.
+    if source_url and not google_share.is_google_share_url(source_url):
+        return await _dispatch(client, message, source_url, job,
+                               force_document=force_document)
+    raise google_share.GoogleShareError(
+        "no downloadable image inside that Google link")
+
+
 async def _dispatch(client: Client, message: Message, url: str,
                     job, force_document=None) -> str:
     """Run the resolver chain.
@@ -1364,6 +1428,22 @@ async def _dispatch(client: Client, message: Message, url: str,
                 return await _upage_local_flow(
                     client, message, url, job,
                     force_document=force_document)
+
+        # 0b) Google Images share links: neither file nor source
+        # page — unwrap to the image/source inside (v1.51.22).
+        if google_share.is_google_share_url(url):
+            try:
+                return await _google_share_flow(
+                    client, message, url, job,
+                    force_document=force_document)
+            except SizeBlocked as exc:
+                await job.fail(f"❌ {exc}")
+                return "failed"
+            except JobCancelled:
+                raise
+            except Exception as exc:
+                await job.fail(f"❌ Google image link: {exc}")
+                return "failed"
 
         # 1) Terabox gets its own extractor, always first for its domains.
         if terabox.is_terabox_url(url):
