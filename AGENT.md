@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.26** (2026-12-06).
+- **Current version: v1.51.27** (2026-12-06).
 
 ## How moon works — the contract
 
@@ -286,6 +286,17 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-06) — v1.51.27
+
+- v1.51.27 (moon retest, 2026-12-06): /dload/ route reached a
+  file but it was a 7 KB HTML page saved as .mp4 — some www
+  backends intermittently answer /dload/ with a page instead of
+  the 302 (reproduced in sandbox: 7190-byte HTML once, 302
+  other times). Eporner download now verifies MP4 ftyp header
+  + size, deletes fakes, retries up to 5x with fresh resolve;
+  honest HostError after that. Tests test_v1537.py 6/6,
+  test_v1453 17/17. Moon to re-send link.
 
 ## Current status (2026-12-06) — v1.51.26
 

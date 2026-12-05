@@ -30,6 +30,7 @@ own /dload/ route (www host, 302 to a different CDN cluster);
 xhr is only used for the height list and videoFID.
 """
 
+import asyncio
 import os
 import re
 from urllib.parse import urlparse
@@ -191,11 +192,47 @@ async def download(url: str, job_dir: str, progress_cb=None,
                     pass
         return paths
     ext = os.path.splitext(urlparse(media_url).path)[1].lower() or ".mp4"
-    # force_ipv4: the CDN host publishes AAAA, and its IPv6
-    # endpoint dropped the bot server's connects (timeout on
-    # vid-s3-c50-ca-cdn, 2026-12-05) while the site itself and
-    # the IPv4 endpoint answer fine.
-    return [await download_file(media_url, job_dir, progress_cb=progress_cb,
-                                filename=title + ext,
-                                headers={"Referer": referer},
-                                force_ipv4=True)]
+    # The /dload/ route usually 302s to the file, but some www
+    # backends intermittently answer a ~7 KB HTML page instead
+    # (moon got that page saved as .mp4, 2026-12-06). Verify the
+    # bytes are a real MP4 and retry with a fresh resolve —
+    # each attempt can land on another backend/cluster.
+    # force_ipv4 stays: CDN hosts publish AAAA and aiohttp has
+    # no happy-eyeballs fallback.
+    last_error = None
+    for attempt in range(5):
+        if attempt:
+            await asyncio.sleep(1)
+            info = await resolve(url)
+            media_url = info["media_url"]
+            referer = info.get("referer") or url
+        try:
+            path = await download_file(
+                media_url, job_dir, progress_cb=progress_cb,
+                filename=title + ext, headers={"Referer": referer},
+                force_ipv4=True)
+        except Exception as exc:
+            last_error = exc
+            continue
+        if _is_real_mp4(path):
+            return [path]
+        last_error = HostError(
+            "eporner sent a web page instead of the video")
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    raise HostError(
+        f"eporner download kept failing ({last_error})")
+
+
+def _is_real_mp4(path: str) -> bool:
+    """MP4 files carry an ftyp box at byte 4; HTML pages do not."""
+    try:
+        if os.path.getsize(path) < 20 * 1024:
+            return False
+        with open(path, "rb") as fh:
+            header = fh.read(12)
+    except OSError:
+        return False
+    return header[4:8] == b"ftyp"
