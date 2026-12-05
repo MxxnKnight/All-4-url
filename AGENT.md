@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.27** (2026-12-06).
+- **Current version: v1.51.28** (2026-12-06).
 
 ## How moon works — the contract
 
@@ -286,6 +286,19 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-06) — v1.51.28
+
+- v1.51.28 (moon, 2026-12-06): 7 KB page identified as
+  AGE-VERIFICATION gate by bot-server IP country; all www
+  retries gated. Fallback stack: installed eporner cookies
+  (logged-in session passes gate; /setcookies Other site
+  eporner.com), /dload/ on www+fr/de/jp/pt/es/pl/ph
+  subdomains, xhr CDN src, then uploader Telegram-server
+  fetch of /dload/ URL (info telegram_fetch_url, ~20 MB cap,
+  dest/send-as honoured, collect mode excluded). Tests
+  test_v1538.py 5/5, test_v1453 17/17. Moon to re-send link;
+  if Telegram fetch also gated, cookies are the remaining way.
 
 ## Current status (2026-12-06) — v1.51.27
 

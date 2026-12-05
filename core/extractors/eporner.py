@@ -30,7 +30,6 @@ own /dload/ route (www host, 302 to a different CDN cluster);
 xhr is only used for the height list and videoFID.
 """
 
-import asyncio
 import os
 import re
 from urllib.parse import urlparse
@@ -144,6 +143,8 @@ async def resolve(url: str) -> dict:
     if not best:
         raise HostError("eporner returned no playable source for this video")
     media_url, is_playlist, height = best
+    xhr_src = media_url
+    dload_urls = []
     if not is_playlist and height and data.get("videoFID"):
         # The xhr CDN host (vid-s3-c50-ca-cdn) drops the bot
         # server's connects entirely — IPv4 forcing did not help
@@ -152,9 +153,18 @@ async def resolve(url: str) -> dict:
         # which 302s to a different CDN cluster (fr hosts seen
         # 2026-12-06). Download that instead; the redirect is
         # followed by download_file.
-        media_url = (
-            f"https://www.eporner.com/dload/{video_id}/{height}/"
-            f"{data['videoFID']}-{height}p.mp4")
+        # The 7 KB page is an AGE-VERIFICATION gate served by
+        # the bot server's IP country (2026-12-06) — every www
+        # retry hits it. Fallback stack in download(): installed
+        # eporner cookies (logged-in session passes the gate),
+        # language-subdomain /dload/ routes, the xhr CDN src,
+        # and finally Telegram-server fetch (uploader) of the
+        # /dload/ URL from Telegram's own IPs.
+        for sub in ("www", "fr", "de", "jp", "pt", "es", "pl", "ph"):
+            dload_urls.append(
+                f"https://{sub}.eporner.com/dload/{video_id}/{height}/"
+                f"{data['videoFID']}-{height}p.mp4")
+        media_url = dload_urls[0]
     title = re.sub(r"\s*-\s*EPORNER\s*$", "", page_title(page),
                    flags=re.I).strip() or f"eporner {video_id}"
     return {
@@ -163,7 +173,37 @@ async def resolve(url: str) -> dict:
         "approx_size": 0,
         "is_playlist": is_playlist,
         "referer": embed_url,
+        "dload_urls": dload_urls,
+        "xhr_src": xhr_src if not is_playlist else None,
+        "telegram_fetch_url": dload_urls[0] if dload_urls else None,
     }
+
+
+def _cookie_dict() -> dict | None:
+    """Installed eporner cookies (owner's logged-in session), if any.
+
+    The age gate passes for logged-in accounts, so a cookies.txt
+    installed via /setcookies (Other site: eporner.com) is the
+    cleanest way through."""
+    try:
+        from core.cookies import jar_for_url
+        jar = jar_for_url("https://www.eporner.com/")
+        if not jar:
+            return None
+        cookies = {}
+        with open(jar, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("#HttpOnly_"):
+                    line = line[len("#HttpOnly_"):]
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) >= 7 and "eporner.com" in parts[0]:
+                    cookies[parts[5]] = parts[6]
+        return cookies or None
+    except Exception:
+        return None
 
 
 async def download(url: str, job_dir: str, progress_cb=None,
@@ -192,32 +232,33 @@ async def download(url: str, job_dir: str, progress_cb=None,
                     pass
         return paths
     ext = os.path.splitext(urlparse(media_url).path)[1].lower() or ".mp4"
-    # The /dload/ route usually 302s to the file, but some www
-    # backends intermittently answer a ~7 KB HTML page instead
-    # (moon got that page saved as .mp4, 2026-12-06). Verify the
-    # bytes are a real MP4 and retry with a fresh resolve —
-    # each attempt can land on another backend/cluster.
+    # Fallback stack (2026-12-06): /dload/ on www + language
+    # subdomains (with installed cookies when present — a
+    # logged-in session passes the age gate), then the xhr CDN
+    # src. Every attempt's bytes are verified as a real MP4;
+    # the age-gate page is ~7 KB HTML. If all fail, the uploader
+    # tries Telegram-server fetch of the /dload/ URL.
     # force_ipv4 stays: CDN hosts publish AAAA and aiohttp has
     # no happy-eyeballs fallback.
+    cookies = _cookie_dict()
+    attempts = list(info.get("dload_urls") or [media_url])
+    if info.get("xhr_src") and info["xhr_src"] not in attempts:
+        attempts.append(info["xhr_src"])
     last_error = None
-    for attempt in range(5):
-        if attempt:
-            await asyncio.sleep(1)
-            info = await resolve(url)
-            media_url = info["media_url"]
-            referer = info.get("referer") or url
+    for attempt_url in attempts:
         try:
             path = await download_file(
-                media_url, job_dir, progress_cb=progress_cb,
+                attempt_url, job_dir, progress_cb=progress_cb,
                 filename=title + ext, headers={"Referer": referer},
-                force_ipv4=True)
+                cookies=cookies, force_ipv4=True)
         except Exception as exc:
             last_error = exc
             continue
         if _is_real_mp4(path):
             return [path]
         last_error = HostError(
-            "eporner sent a web page instead of the video")
+            "eporner sent an age-verification page instead of "
+            "the video")
         try:
             os.unlink(path)
         except OSError:

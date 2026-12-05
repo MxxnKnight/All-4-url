@@ -693,6 +693,51 @@ def _gdflix_telegram_choice(info: dict) -> dict | None:
     return {"links": [(info.get("title") or "file", url)], "total": 1}
 
 
+async def _telegram_fetch_fallback(client, message, info, job,
+                                   user_id, force_document=None) -> bool:
+    """Last resort: Telegram's servers fetch the file URL themselves.
+
+    For sites whose CDN/gate blocks the bot server's IP but not
+    Telegram's (eporner age gate + CDN drop, 2026-12-06). The
+    extractor opts in with info["telegram_fetch_url"]. Telegram
+    only fetches URLs up to ~20 MB, so this is a fallback, not
+    the main route. Destination and send-as settings are honoured
+    the same way send_files_routed honours them. Returns True
+    when a real video/document landed."""
+    fetch_url = info.get("telegram_fetch_url")
+    if not fetch_url or collect.active(user_id) is not None:
+        return False
+    from core import settings
+    from core.userclient import SessionNotConfigured, get_user_client
+
+    send_client, chat_id = client, message.chat.id
+    if settings.get_dest("uploader", user_id) == "saved":
+        try:
+            user = await get_user_client()
+        except SessionNotConfigured:
+            user = None
+        if user is not None:
+            send_client, chat_id = user, "me"
+    as_document = bool(force_document) or \
+        settings.get_send_as("uploader", user_id) == "document"
+    caption = (info.get("title") or "")[:200]
+    await job.edit("Direct download blocked — asking Telegram to "
+                   "fetch it…", force=True)
+    try:
+        if as_document:
+            sent = await send_client.send_document(
+                chat_id, fetch_url, caption=caption)
+        else:
+            sent = await send_client.send_video(
+                chat_id, fetch_url, caption=caption,
+                supports_streaming=True)
+    except Exception:
+        return False
+    media = getattr(sent, "video", None) or getattr(sent, "document", None)
+    size = getattr(media, "file_size", 0) or 0
+    return bool(media) and size > 20 * 1024
+
+
 async def _custom_flow(client: Client, message: Message, url: str,
                        job, site, offer_telegram: bool = True,
                        user_id: int | None = None,
@@ -802,9 +847,18 @@ async def _custom_flow(client: Client, message: Message, url: str,
                     return True
             big = (info.get("approx_size") or 0) > config.MAX_FILE_SIZE
             async with splitter.big_file_guard(big):
-                paths = await site.download(
-                    url, job_dir, progress_cb=progress,
-                    cancel_check=lambda: job.cancelled)
+                try:
+                    paths = await site.download(
+                        url, job_dir, progress_cb=progress,
+                        cancel_check=lambda: job.cancelled)
+                except Exception:
+                    # Telegram-server fetch fallback for sites that
+                    # block this server's IP (eporner, 2026-12-06).
+                    if await _telegram_fetch_fallback(
+                            client, message, info, job, user_id,
+                            force_document=force_document):
+                        return False
+                    raise
                 prompted = await _deliver(
                     client, message, paths,
                     info.get("title", "")[:200], job_dir, job, user_id,
