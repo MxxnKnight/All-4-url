@@ -22,6 +22,12 @@ handles eporner galleries.
 Verified live 2026-12-05 against moon's failing link
 (video-fyAat6xZsv4): embed page carried the hash, xhr answered
 available=true with 480p/360p/240p MP4 sources.
+
+The xhr CDN host then timed out from the bot server twice
+(2026-12-05/06, IPv4 forcing included) — that cluster drops the
+server's IP. Since v1.51.26 the download goes through the site's
+own /dload/ route (www host, 302 to a different CDN cluster);
+xhr is only used for the height list and videoFID.
 """
 
 import os
@@ -68,8 +74,8 @@ def _scramble(vid_hash: str) -> str:
     return "".join(out)
 
 
-def _best_source(sources: dict) -> tuple[str, bool] | None:
-    """(media_url, is_playlist): best MP4 height, else first HLS."""
+def _best_source(sources: dict) -> tuple[str, bool, int] | None:
+    """(media_url, is_playlist, height): best MP4, else first HLS."""
     mp4 = sources.get("mp4") if isinstance(sources, dict) else None
     if isinstance(mp4, dict):
         ranked = []
@@ -82,14 +88,15 @@ def _best_source(sources: dict) -> tuple[str, bool] | None:
             height = _HEIGHT_RE.search(str(label))
             ranked.append((int(height.group(1)) if height else 0, src))
         if ranked:
-            return max(ranked)[1], False
+            height, src = max(ranked)
+            return src, False, height
     hls = sources.get("hls") if isinstance(sources, dict) else None
     if isinstance(hls, dict):
         for entry in hls.values():
             if isinstance(entry, dict):
                 src = entry.get("src") or ""
                 if src.startswith("http"):
-                    return src, True
+                    return src, True, 0
     return None
 
 
@@ -135,7 +142,18 @@ async def resolve(url: str) -> dict:
     best = _best_source(data.get("sources") or {})
     if not best:
         raise HostError("eporner returned no playable source for this video")
-    media_url, is_playlist = best
+    media_url, is_playlist, height = best
+    if not is_playlist and height and data.get("videoFID"):
+        # The xhr CDN host (vid-s3-c50-ca-cdn) drops the bot
+        # server's connects entirely — IPv4 forcing did not help
+        # (2026-12-06). The site's own Download button goes
+        # through www.eporner.com/dload/<id>/<height>/<fid>-<h>p.mp4,
+        # which 302s to a different CDN cluster (fr hosts seen
+        # 2026-12-06). Download that instead; the redirect is
+        # followed by download_file.
+        media_url = (
+            f"https://www.eporner.com/dload/{video_id}/{height}/"
+            f"{data['videoFID']}-{height}p.mp4")
     title = re.sub(r"\s*-\s*EPORNER\s*$", "", page_title(page),
                    flags=re.I).strip() or f"eporner {video_id}"
     return {

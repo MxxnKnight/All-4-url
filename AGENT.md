@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.25** (2026-12-05).
+- **Current version: v1.51.26** (2026-12-06).
 
 ## How moon works — the contract
 
@@ -286,6 +286,19 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-06) — v1.51.26
+
+- v1.51.26 (moon retest, 2026-12-06): eporner CDN still timed
+  out with IPv4 forced — that cluster drops HF IPs, IPv6 theory
+  dead. All xhr device variants return same c50-ca host; host
+  swaps hit wildcard vhost (301 to www, 404). Working alternate:
+  site Download route www.eporner.com/dload/<id>/<height>/
+  <videoFID>-<height>p.mp4, 302 to fr CDN clusters, 206 range
+  verified live. resolve() now returns dload URL (xhr only for
+  heights + videoFID). Tests test_v1536.py 4/4, test_v1453
+  17/17. Moon to re-send link; if fr cluster also drops HF,
+  next route is Telegram-server fetch (20 MB URL cap).
 
 ## Current status (2026-12-05) — v1.51.25
 
