@@ -173,6 +173,11 @@ async def download(url: str, job_dir: str, progress_cb=None,
                     pass
         return paths
     ext = os.path.splitext(urlparse(media_url).path)[1].lower() or ".mp4"
+    # force_ipv4: the CDN host publishes AAAA, and its IPv6
+    # endpoint dropped the bot server's connects (timeout on
+    # vid-s3-c50-ca-cdn, 2026-12-05) while the site itself and
+    # the IPv4 endpoint answer fine.
     return [await download_file(media_url, job_dir, progress_cb=progress_cb,
                                 filename=title + ext,
-                                headers={"Referer": referer})]
+                                headers={"Referer": referer},
+                                force_ipv4=True)]

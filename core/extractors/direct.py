@@ -13,6 +13,7 @@ the actual video segments.
 import asyncio
 import os
 import re
+import socket
 from urllib.parse import parse_qs, unquote, urlparse
 
 import aiohttp
@@ -129,10 +130,23 @@ async def check_direct(url: str) -> dict | None:
         return None
 
 
+def _connector(force_ipv4: bool):
+    """TCPConnector pinned to IPv4 when asked, else aiohttp default.
+
+    Some CDNs publish an AAAA record whose IPv6 endpoint silently
+    drops the bot server's connections while the IPv4 endpoint
+    works; aiohttp has no happy-eyeballs fallback, so the connect
+    just times out (eporner CDN, 2026-12-05)."""
+    if force_ipv4:
+        return aiohttp.TCPConnector(family=socket.AF_INET)
+    return None
+
+
 async def _download_file_single(url: str, dest_dir: str, progress_cb=None,
                                 filename: str | None = None,
                                 headers: dict | None = None,
-                                cookies: dict | None = None) -> str:
+                                cookies: dict | None = None,
+                                force_ipv4: bool = False) -> str:
     """Stream `url` to disk in chunks (never loads the file into RAM).
 
     The plain single-connection download. Called directly only by
@@ -143,7 +157,8 @@ async def _download_file_single(url: str, dest_dir: str, progress_cb=None,
     if headers:
         req_headers.update(headers)
     timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_read=120)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+    async with aiohttp.ClientSession(
+            timeout=timeout, connector=_connector(force_ipv4)) as session:
         async with session.get(url, headers=req_headers, cookies=cookies,
                                allow_redirects=True) as resp:
             resp.raise_for_status()
@@ -176,7 +191,8 @@ PARALLEL_CONNECTIONS = 4
 async def download_file(url: str, dest_dir: str, progress_cb=None,
                         filename: str | None = None,
                         headers: dict | None = None,
-                        cookies: dict | None = None) -> str:
+                        cookies: dict | None = None,
+                        force_ipv4: bool = False) -> str:
     """Download a direct link — parallel when it helps, single otherwise.
 
     Every direct download in the bot comes through here (uploader,
@@ -191,13 +207,14 @@ async def download_file(url: str, dest_dir: str, progress_cb=None,
     """
     return await download_file_parallel(
         url, dest_dir, progress_cb=progress_cb, filename=filename,
-        headers=headers, cookies=cookies)
+        headers=headers, cookies=cookies, force_ipv4=force_ipv4)
 
 
 async def download_file_parallel(url: str, dest_dir: str, progress_cb=None,
                                  filename: str | None = None,
                                  headers: dict | None = None,
-                                 cookies: dict | None = None) -> str:
+                                 cookies: dict | None = None,
+                                 force_ipv4: bool = False) -> str:
     """Download in parallel Range chunks, falling back to single-stream.
 
     Why this exists: FileSnag's download server (the host behind its
@@ -219,14 +236,16 @@ async def download_file_parallel(url: str, dest_dir: str, progress_cb=None,
     if not config.PARALLEL_DOWNLOADS:
         return await _download_file_single(
             url, dest_dir, progress_cb=progress_cb, filename=filename,
-            headers=headers, cookies=cookies)
+            headers=headers, cookies=cookies, force_ipv4=force_ipv4)
     req_headers = {"User-Agent": BROWSER_UA}
     if headers:
         req_headers.update(headers)
     timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_read=120)
     path = None
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with aiohttp.ClientSession(
+                timeout=timeout,
+                connector=_connector(force_ipv4)) as session:
             # Probe: 1 byte, following the redirect to the backend.
             async with session.get(
                     url, headers={**req_headers, "Range": "bytes=0-0"},
@@ -303,6 +322,7 @@ async def download_file_parallel(url: str, dest_dir: str, progress_cb=None,
                 pass
         return await _download_file_single(
             url, dest_dir, progress_cb=progress_cb,
-            filename=filename, headers=headers, cookies=cookies)
+            filename=filename, headers=headers, cookies=cookies,
+            force_ipv4=force_ipv4)
     stats.record_paths("downloaded", [path])
     return path

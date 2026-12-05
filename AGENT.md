@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.24** (2026-12-05).
+- **Current version: v1.51.25** (2026-12-05).
 
 ## How moon works — the contract
 
@@ -286,6 +286,18 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-05) — v1.51.25
+
+- v1.51.25 (moon retest, 2026-12-05): eporner resolve worked
+  but CDN connect timed out from HF (vid-s3-c50-ca-cdn).
+  CDN host publishes AAAA; aiohttp has no happy-eyeballs
+  fallback. direct.py download_file/parallel/single gained
+  force_ipv4 (TCPConnector family AF_INET, default off);
+  eporner download passes force_ipv4=True. Tests
+  test_v1535.py 8/8, test_v1453 17/17. Hypothesis, not proven:
+  if IPv4 endpoint also drops HF, next step is alternate-host
+  research. Moon to re-send link.
 
 ## Current status (2026-12-05) — v1.51.24
 
