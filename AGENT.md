@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.23** (2026-12-05).
+- **Current version: v1.51.24** (2026-12-05).
 
 ## How moon works — the contract
 
@@ -286,6 +286,22 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-05) — v1.51.24
+
+- v1.51.24 (moon, 2026-12-05): eporner video pages fixed.
+  yt-dlp died "Unable to extract hash" on the bot server (main
+  page served to datacenter IP has no player hash), gallery-dl
+  only covers eporner galleries, scrape/browser found nothing
+  usable (JSON-LD contentUrl is a 403). New
+  core/extractors/eporner.py registered in site_registry:
+  embed page carries player.hash, hash scrambled to base36
+  chunks, GET /xhr/video/<id> sources, best MP4 height (HLS
+  fallback), signed URLs IP-minted so resolve+download on bot.
+  Galleries not matched. Live-verified with curl on moon's link
+  (embed hash, xhr available, 480/360/240p); unit tests
+  test_v1534.py 12/12, test_v1453 17/17. Device proof pending:
+  moon re-sends the eporner link.
 
 ## Current status (2026-12-05) — v1.51.23
 

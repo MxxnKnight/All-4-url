@@ -1,0 +1,178 @@
+"""Custom extractor: Eporner video pages.
+
+Why this exists (2026-12-05): yt-dlp has an Eporner extractor, but
+on the bot's server it dies with "Unable to extract hash" — the
+main video page served to a datacenter IP carries no player hash
+(age gate), so yt-dlp never reaches the sources call. The EMBED
+page (``/embed/<id>/``) is small and still carries
+``EP.video.player.hash``. This extractor replays the player's own
+flow from there:
+
+    GET /embed/<id>/            -> player.hash (32 hex chars)
+    GET /xhr/video/<id>?hash=<hash scrambled into base36 chunks>
+        &device=generic&domain=www.eporner.com&fallback=false
+      -> {"sources": {"mp4": {"480p": {"src": ...}}, "hls": {...}}}
+
+The signed CDN URLs are minted for the requesting IP, so resolve
+and download both run on the bot and the link is used fresh.
+Best MP4 height wins; HLS is only the fallback when no MP4 source
+exists. Galleries are NOT matched here — gallery-dl already
+handles eporner galleries.
+
+Verified live 2026-12-05 against moon's failing link
+(video-fyAat6xZsv4): embed page carried the hash, xhr answered
+available=true with 480p/360p/240p MP4 sources.
+"""
+
+import os
+import re
+from urllib.parse import urlparse
+
+import aiohttp
+
+from core.extractors.direct import BROWSER_UA, download_file, safe_filename
+from core.extractors.player_scan import HostError, fetch_partial, page_title
+
+_HOSTS = ("eporner.com", "www.eporner.com")
+_ID_RE = re.compile(
+    r"^/(?:video-|embed/|hd-porn/)([A-Za-z0-9]+)(?:/|$)")
+_HASH_RE = re.compile(r"player\.hash\s*=\s*[\"']([0-9a-fA-F]{32})[\"']")
+_HEIGHT_RE = re.compile(r"(\d+)\s*p", re.I)
+
+
+def is_site_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return ((parsed.netloc or "").lower() in _HOSTS
+            and bool(_ID_RE.match(parsed.path or "")))
+
+
+def _video_id(url: str) -> str:
+    match = _ID_RE.match(urlparse(url).path or "")
+    if not match:
+        raise HostError("that eporner link has no video id in it")
+    return match.group(1)
+
+
+def _scramble(vid_hash: str) -> str:
+    """The player's hash transform: four 8-hex-digit chunks, each
+    re-encoded in base36 and concatenated."""
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = []
+    for start in range(0, 32, 8):
+        number = int(vid_hash[start:start + 8], 16)
+        chunk = ""
+        while number:
+            number, rest = divmod(number, 36)
+            chunk = digits[rest] + chunk
+        out.append(chunk or "0")
+    return "".join(out)
+
+
+def _best_source(sources: dict) -> tuple[str, bool] | None:
+    """(media_url, is_playlist): best MP4 height, else first HLS."""
+    mp4 = sources.get("mp4") if isinstance(sources, dict) else None
+    if isinstance(mp4, dict):
+        ranked = []
+        for label, entry in mp4.items():
+            if not isinstance(entry, dict):
+                continue
+            src = entry.get("src") or ""
+            if not src.startswith("http"):
+                continue
+            height = _HEIGHT_RE.search(str(label))
+            ranked.append((int(height.group(1)) if height else 0, src))
+        if ranked:
+            return max(ranked)[1], False
+    hls = sources.get("hls") if isinstance(sources, dict) else None
+    if isinstance(hls, dict):
+        for entry in hls.values():
+            if isinstance(entry, dict):
+                src = entry.get("src") or ""
+                if src.startswith("http"):
+                    return src, True
+    return None
+
+
+async def resolve(url: str) -> dict:
+    """Return {title, media_url, approx_size, is_playlist}."""
+    video_id = _video_id(url)
+    embed_url = f"https://www.eporner.com/embed/{video_id}/"
+    _final, page = await fetch_partial(
+        embed_url, needle="player.hash", max_bytes=256 * 1024,
+        timeout=25, headers={"User-Agent": BROWSER_UA})
+    match = _HASH_RE.search(page or "")
+    if not match:
+        raise HostError(
+            "couldn't find eporner's player hash in the embed page — "
+            "the site may have changed its player")
+    xhr_url = (
+        f"https://www.eporner.com/xhr/video/{video_id}"
+        f"?hash={_scramble(match.group(1))}"
+        "&device=generic&domain=www.eporner.com&fallback=false")
+    headers = {"User-Agent": BROWSER_UA, "Referer": embed_url}
+    timeout = aiohttp.ClientTimeout(total=35)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(xhr_url, headers=headers) as resp:
+                status = resp.status
+                try:
+                    data = await resp.json(content_type=None)
+                except Exception:
+                    raise HostError(
+                        f"eporner's sources step answered with a web "
+                        f"page (HTTP {status}), not JSON")
+    except HostError:
+        raise
+    except Exception as exc:
+        raise HostError(
+            f"couldn't ask eporner for the sources ({exc})") from exc
+    if not isinstance(data, dict):
+        raise HostError("eporner's sources step returned an unexpected reply")
+    if data.get("available") is False:
+        raise HostError(
+            f"eporner wouldn't play this video "
+            f"({data.get('message') or 'unavailable'})")
+    best = _best_source(data.get("sources") or {})
+    if not best:
+        raise HostError("eporner returned no playable source for this video")
+    media_url, is_playlist = best
+    title = re.sub(r"\s*-\s*EPORNER\s*$", "", page_title(page),
+                   flags=re.I).strip() or f"eporner {video_id}"
+    return {
+        "title": title,
+        "media_url": media_url,
+        "approx_size": 0,
+        "is_playlist": is_playlist,
+        "referer": embed_url,
+    }
+
+
+async def download(url: str, job_dir: str, progress_cb=None,
+                   cancel_check=None) -> list[str]:
+    info = await resolve(url)
+    title = safe_filename(info["title"], "eporner video")
+    media_url = info["media_url"]
+    referer = info.get("referer") or url
+    if info["is_playlist"]:
+        from core.extractors.ytdlp_engine import download as ytdlp_download
+        paths = await ytdlp_download(media_url, job_dir,
+                                     progress_cb=progress_cb,
+                                     headers={"Referer": referer},
+                                     cancel_check=cancel_check)
+        media = [p for p in paths
+                 if os.path.splitext(p)[1].lower() in
+                 (".mp4", ".mkv", ".webm", ".ts")]
+        if media:
+            ext = os.path.splitext(media[0])[1]
+            dest = os.path.join(job_dir, title + ext)
+            if dest != media[0]:
+                try:
+                    os.rename(media[0], dest)
+                    paths[paths.index(media[0])] = dest
+                except OSError:
+                    pass
+        return paths
+    ext = os.path.splitext(urlparse(media_url).path)[1].lower() or ".mp4"
+    return [await download_file(media_url, job_dir, progress_cb=progress_cb,
+                                filename=title + ext,
+                                headers={"Referer": referer})]

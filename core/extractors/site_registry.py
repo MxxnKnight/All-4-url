@@ -32,8 +32,8 @@ API hiccup. Both dispatch sites catch it and continue the chain
 instead of failing the job.
 """
 
-from core.extractors import (buzzheavier, fichier, filehosts, firestream,
-                             fuckingfast, github, gofile, hubcloud,
+from core.extractors import (buzzheavier, eporner, fichier, filehosts,
+                             firestream, fuckingfast, github, gofile, hubcloud,
                              krakenfiles, lulacloud, luluvido, mediafire,
                              missav, onlyfans, pixeldrain, reddit_oauth,
                              solidfiles, sourceforge, streamtape,
@@ -43,6 +43,13 @@ SITES = [
     # Player pages that need their own JS replayed (no yt-dlp extractor).
     streamtape,
     vidara,
+    # Eporner video pages — another deliberate exception like
+    # reddit_oauth: yt-dlp has an extractor, but the main page
+    # served to the bot's datacenter IP carries no player hash
+    # ("Unable to extract hash", 2026-12-05). The embed page
+    # still does; this replays the player's sources call from
+    # there. Galleries stay with gallery-dl (not matched).
+    eporner,
     # File hosts / shorteners whose page hides the file behind a gate.
     filehosts,
     # Direct file hosts with their own page/API flow (no yt-dlp
