@@ -5,8 +5,8 @@ For any non-Telegram URL the owner sends, engines try in this order:
   Google share link   -> source image / source page inside it
                          (core/extractors/google_share, v1.51.22)
   Terabox domain      -> custom Terabox extractor (core/extractors/terabox)
-  Instagram /p/ post  -> yt-dlp metadata pass (carousel images)
-                         -> gallery-dl -> yt-dlp -> scrape
+  Instagram /p/ post  -> gallery-dl -> yt-dlp carousel metadata
+                         -> yt-dlp (no browser scrape: login wall)
   Instagram /reel/    -> yt-dlp -> gallery-dl -> scrape
   Direct file URL     -> streamed straight down (core/extractors/direct)
   Everything else     -> yt-dlp (with format buttons when it finds
@@ -1485,12 +1485,13 @@ async def _dispatch(client: Client, message: Message, url: str,
         is_post = "instagram.com/p/" in url
         is_reel = "instagram.com/reel" in url
 
-        # 2) Instagram photo posts are images, not videos.
+        # 2) Instagram posts: gallery-dl FIRST (v1.51.23). It used
+        # to run after a silent yt-dlp carousel metadata pass, so a
+        # blocked post burned minutes before gallery-dl even
+        # started — and then yt-dlp and the browser scrape burned
+        # more on a login wall. Gallery handles post media
+        # (images and video); the carousel pass is the fallback.
         if is_post:
-            if await _instagram_carousel(
-                    client, message, url, job,
-                    force_document=force_document):
-                return "done"
             try:
                 prompted = await _gallery_flow(
                     client, message, url, job,
@@ -1498,6 +1499,11 @@ async def _dispatch(client: Client, message: Message, url: str,
                 return "pending" if prompted else "done"
             except Exception as exc:
                 errors.append(f"gallery-dl: {exc}")
+            await job.edit("Checking the Instagram post…")
+            if await _instagram_carousel(
+                    client, message, url, job,
+                    force_document=force_document):
+                return "done"
 
         # 3) A raw file link needs no extractor at all.
         direct_info = await check_direct(url)
@@ -1551,17 +1557,21 @@ async def _dispatch(client: Client, message: Message, url: str,
                 errors.append(f"gallery-dl: {exc}")
 
         # 6) Last resort: scrape the page's meta tags — and, if the
-        # static HTML holds nothing, a real browser.
-        try:
-            prompted = await _scrape_flow(
-                client, message, url, job,
-                force_document=force_document)
-            return "pending" if prompted else "done"
-        except SizeBlocked as exc:
-            await job.fail(f"❌ {exc}")
-            return "failed"
-        except Exception as exc:
-            errors.append(f"scrape: {exc}")
+        # static HTML holds nothing, a real browser. Instagram
+        # posts skip it (v1.51.23): the page is a login wall, the
+        # scrape finds nothing and the browser only meets a
+        # captcha, minutes later.
+        if not is_post:
+            try:
+                prompted = await _scrape_flow(
+                    client, message, url, job,
+                    force_document=force_document)
+                return "pending" if prompted else "done"
+            except SizeBlocked as exc:
+                await job.fail(f"❌ {exc}")
+                return "failed"
+            except Exception as exc:
+                errors.append(f"scrape: {exc}")
 
         hint = ("\n\nIf it's Instagram/a login-walled site, it may need a "
                 "cookies.txt — see the README.")

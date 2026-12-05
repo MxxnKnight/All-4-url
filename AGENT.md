@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.22** (2026-12-05).
+- **Current version: v1.51.23** (2026-12-05).
 
 ## How moon works — the contract
 
@@ -286,6 +286,19 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-05) — v1.51.23
+
+- v1.51.23 (moon, 2026-12-05): Instagram post chain speed.
+  Moon's share-link retest reached the IG post but took ages:
+  silent yt-dlp carousel metadata pass first, then gallery-dl
+  (30s timeout), then yt-dlp again, then browser scrape on the
+  login wall. Now gallery-dl runs FIRST for /p/ posts, carousel
+  pass is the labelled fallback, and scrape/browser is skipped
+  for IG posts entirely. The underlying failure that day was
+  Instagram refusing the server (gallery timeout, yt-dlp API
+  not granting access) — fresh IG cookies via /setcookies are
+  moon's next step. Tests test_v1533.py 5/5, test_v1453 17/17.
 
 ## Current status (2026-12-05) — v1.51.22
 
