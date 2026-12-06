@@ -299,8 +299,35 @@ def _next_job_id() -> str:
 
 # How many links one message may carry: each is a full download +
 # upload job, so a paste of dozens would hold the handler for hours.
-# The rest are skipped with a note (v1.38.0).
+# The rest are skipped with a note (v1.38.0). Direct image links
+# are cheap, so they get a higher cap (v1.51.29, moon's pick).
 MAX_MULTI_LINKS = 10
+MAX_IMAGE_LINKS = 50
+_IMAGE_LINK_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif",
+                    ".avif", ".bmp")
+
+
+def _is_image_link(url: str) -> bool:
+    return urlparse(url).path.lower().endswith(_IMAGE_LINK_EXTS)
+
+
+def _cap_specs(specs):
+    """(kept, skipped) applying the per-message link caps.
+
+    Up to MAX_IMAGE_LINKS direct image links plus up to
+    MAX_MULTI_LINKS other links, original order preserved."""
+    kept, images, others = [], 0, 0
+    for spec in specs:
+        if _is_image_link(spec[0]):
+            if images >= MAX_IMAGE_LINKS:
+                continue
+            images += 1
+        else:
+            if others >= MAX_MULTI_LINKS:
+                continue
+            others += 1
+        kept.append(spec)
+    return kept, len(specs) - len(kept)
 
 
 #: A link, optionally carrying the `-ud` argument right before it.
@@ -1280,11 +1307,12 @@ async def url_handler(client: Client, message: Message):
     if not specs:
         return
     await react(message, "👀")
-    if len(specs) > MAX_MULTI_LINKS:
+    specs, skipped = _cap_specs(specs)
+    if skipped:
         await message.reply_text(
-            f"Taking the first {MAX_MULTI_LINKS} links — the rest were "
-            "skipped. Send them in another message.")
-        specs = specs[:MAX_MULTI_LINKS]
+            f"Taking {len(specs)} links ({MAX_IMAGE_LINKS} image / "
+            f"{MAX_MULTI_LINKS} other max) — {skipped} skipped. "
+            "Send them in another message.")
     await _run_links(client, message, specs)
 
 
