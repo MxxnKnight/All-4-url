@@ -1,4 +1,4 @@
-"""PornHub video pages — custom extractor (v1.51.30/36).
+"""PornHub video pages — custom extractor (v1.51.30/36/37).
 
 yt-dlp has a PornHub extractor, but from the bot server's IP
 PornHub redirects the video page (age/region gate) and yt-dlp
@@ -7,8 +7,9 @@ require login" (moon, 2026-12-09). The same page resolves fine
 from a residential IP.
 
 Fallback stack here: www video page and embed first (the
-owner's logged-in cookies are a www session), then country
-subdomains, parsing the player's mediaDefinitions JSON.
+owner's logged-in cookies are a www session), then the
+pornhub.net/.org mirrors, then country subdomains, parsing
+the player's mediaDefinitions JSON.
 Installed pornhub cookies ride along when present. Direct
 MP4 entries win; HLS is the last resort.
 """
@@ -146,6 +147,10 @@ async def resolve(url: str) -> dict:
     pages = [f"https://www.pornhub.com/view_video.php"
              f"?viewkey={viewkey}",
              f"https://www.pornhub.com/embed/{viewkey}"]
+    for mirror in ("pornhub.net", "pornhub.org"):
+        pages.append(f"https://www.{mirror}/view_video.php"
+                     f"?viewkey={viewkey}")
+        pages.append(f"https://www.{mirror}/embed/{viewkey}")
     pages += [(f"https://{sub}.pornhub.com/view_video.php"
                f"?viewkey={viewkey}") for sub in _HOSTS
               if sub != "www"]

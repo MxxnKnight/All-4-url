@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.36** (2026-12-09).
+- **Current version: v1.51.37** (2026-12-09).
 
 ## How moon works — the contract
 
@@ -286,6 +286,12 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-09) — v1.51.37
+
+- v1.51.37: PornHub still gated with 20 cookies sent;
+  pornhub.net/.org mirror pages + embeds added to stack.
+  Tests test_v1547 2/2, test_v1453 17/17.
 
 ## Current status (2026-12-09) — v1.51.36
 
