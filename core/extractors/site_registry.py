@@ -35,9 +35,10 @@ instead of failing the job.
 from core.extractors import (buzzheavier, eporner, fichier, filehosts,
                              firestream, fuckingfast, github, gofile, hubcloud,
                              krakenfiles, lulacloud, luluvido, mediafire,
-                             missav, onlyfans, pixeldrain, reddit_oauth,
-                             solidfiles, sourceforge, streamtape,
-                             transferit, uploadhaven, uploadee, vidara)
+                             missav, onlyfans, pixeldrain, pornhub,
+                             reddit_oauth, solidfiles, sourceforge,
+                             streamtape, transferit, uploadhaven,
+                             uploadee, vidara)
 
 SITES = [
     # Player pages that need their own JS replayed (no yt-dlp extractor).
@@ -50,6 +51,11 @@ SITES = [
     # still does; this replays the player's sources call from
     # there. Galleries stay with gallery-dl (not matched).
     eporner,
+    # PornHub video pages — same deliberate exception: yt-dlp's
+    # extractor dies on the redirect PornHub serves the bot
+    # server's IP (age/region gate, 2026-12-09). Country
+    # subdomains + embed page carry mediaDefinitions instead.
+    pornhub,
     # File hosts / shorteners whose page hides the file behind a gate.
     filehosts,
     # Direct file hosts with their own page/API flow (no yt-dlp

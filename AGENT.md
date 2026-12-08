@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.29** (2026-12-06).
+- **Current version: v1.51.30** (2026-12-09).
 
 ## How moon works — the contract
 
@@ -286,6 +286,17 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-09) — v1.51.30
+
+- v1.51.30: PornHub custom extractor. yt-dlp dies from HF IP
+  with Redirection detected (age/region gate redirect);
+  sandbox resolves fine. Stack: country subdomains
+  de/fr/es/it/nl/pl/cz/jp/br/mx/www video page, then embed,
+  parse mediaDefinitions, expand get_media, best direct MP4,
+  HLS last; installed pornhub cookies ride along. Tests
+  test_v1540 9/9, test_v1453 17/17. Moon retest pending —
+  country-subdomain bypass unproven from HF.
 
 ## Current status (2026-12-06) — v1.51.29
 
