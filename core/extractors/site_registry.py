@@ -56,9 +56,9 @@ SITES = [
     # server's IP (age/region gate, 2026-12-09). Country
     # subdomains + embed page carry mediaDefinitions instead.
     pornhub,
-    # XNXX /search-video/ share links only — normal video pages
-    # stay with yt-dlp; the search token link just redirects to
-    # the canonical page yt-dlp understands (2026-12-09).
+    # XNXX video + /search-video/ share links — yt-dlp misses
+    # the search pattern and its page fetch 404s from the bot
+    # server; plain fetch + HLS direct works (2026-12-09).
     xnxx,
     # File hosts / shorteners whose page hides the file behind a gate.
     filehosts,

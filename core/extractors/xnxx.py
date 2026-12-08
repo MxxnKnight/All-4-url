@@ -1,12 +1,15 @@
-"""XNXX search-video share links (v1.51.31).
+"""XNXX video pages + search-video share links (v1.51.31/32).
 
-Normal XNXX video pages work through yt-dlp. The long
-/search-video/<token>/<hash> links XNXX hands out when sharing
-from search results do not match yt-dlp's XNXX pattern, so the
-bot called them unsupported (moon, 2026-12-09). That link only
-301-redirects to the normal /video-<id>/<slug> page — follow
-the redirect, read the player title/HLS for the resolve step,
-then let yt-dlp download the canonical page at best quality.
+The long /search-video/<token>/<hash> links XNXX hands out
+when sharing from search results do not match yt-dlp's XNXX
+pattern, so the bot called them unsupported (moon,
+2026-12-09). That link only 301-redirects to the normal
+/video-<id>/<slug> page. But yt-dlp fetching that canonical
+page from the bot server got HTTP 404, while a plain browser-UA
+fetch of the same page worked — so this extractor reads the
+player title/HLS itself and downloads the HLS directly,
+never handing the page back to yt-dlp. Normal /video- pages
+take the same route for the same reason.
 """
 
 import re
@@ -28,7 +31,8 @@ def is_site_url(url: str) -> bool:
         return False
     host = (parsed.hostname or "").lower()
     return (host == "xnxx.com" or host.endswith(".xnxx.com")) \
-        and parsed.path.startswith("/search-video/")
+        and (parsed.path.startswith("/search-video/")
+             or parsed.path.startswith("/video-"))
 
 
 async def _fetch(url: str):
@@ -66,6 +70,9 @@ async def download(url: str, job_dir: str, progress_cb=None,
                    cancel_check=None) -> list[str]:
     info = await resolve(url)
     from core.extractors.ytdlp_engine import download as ytdlp_download
+    # HLS straight from the player data — yt-dlp re-fetching the
+    # canonical page from the bot server gets HTTP 404.
     return await ytdlp_download(
-        info["canonical_url"], job_dir, progress_cb=progress_cb,
+        info["media_url"], job_dir, progress_cb=progress_cb,
+        headers={"Referer": info["canonical_url"]},
         cancel_check=cancel_check)
