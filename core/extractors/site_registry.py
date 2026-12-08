@@ -38,7 +38,7 @@ from core.extractors import (buzzheavier, eporner, fichier, filehosts,
                              missav, onlyfans, pixeldrain, pornhub,
                              reddit_oauth, solidfiles, sourceforge,
                              streamtape, transferit, uploadhaven,
-                             uploadee, vidara)
+                             uploadee, vidara, xnxx)
 
 SITES = [
     # Player pages that need their own JS replayed (no yt-dlp extractor).
@@ -56,6 +56,10 @@ SITES = [
     # server's IP (age/region gate, 2026-12-09). Country
     # subdomains + embed page carry mediaDefinitions instead.
     pornhub,
+    # XNXX /search-video/ share links only — normal video pages
+    # stay with yt-dlp; the search token link just redirects to
+    # the canonical page yt-dlp understands (2026-12-09).
+    xnxx,
     # File hosts / shorteners whose page hides the file behind a gate.
     filehosts,
     # Direct file hosts with their own page/API flow (no yt-dlp

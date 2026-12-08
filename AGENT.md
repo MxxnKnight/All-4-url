@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.30** (2026-12-09).
+- **Current version: v1.51.31** (2026-12-09).
 
 ## How moon works — the contract
 
@@ -286,6 +286,13 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-09) — v1.51.31
+
+- v1.51.31: XNXX /search-video/ share links — yt-dlp pattern
+  misses them; link 301s to canonical /video-<id>/ page.
+  xnxx.py follows redirect, yt-dlp downloads canonical.
+  Tests test_v1541 5/5, test_v1453 17/17.
 
 ## Current status (2026-12-09) — v1.51.30
 
