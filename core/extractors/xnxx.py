@@ -1,4 +1,4 @@
-"""XNXX video pages + search-video share links (v1.51.31/32).
+"""XNXX video pages + search-video share links (v1.51.31-34).
 
 The long /search-video/<token>/<hash> links XNXX hands out
 when sharing from search results do not match yt-dlp's XNXX
@@ -10,9 +10,18 @@ fetch of the same page worked — so this extractor reads the
 player title/HLS itself and downloads the HLS directly,
 never handing the page back to yt-dlp. Normal /video- pages
 take the same route for the same reason.
+
+XNXX is intermittent about the player data: the same page can
+come back as a 404/no-stream variant on one request and with
+setVideoHLS/setVideoUrlHigh on the next, regardless of UA
+(verified 2026-12-09). Resolve therefore retries a few times
+with rotating UAs, and caches a successful resolve briefly so
+the download step reuses it instead of rolling the dice again.
 """
 
+import asyncio
 import re
+import time
 from urllib.parse import urlparse
 
 import aiohttp
@@ -26,6 +35,19 @@ _HLS_RE = re.compile(r"setVideoHLS\(['\"]([^'\"]+)['\"]")
 _HIGH_RE = re.compile(r"setVideoUrlHigh\(['\"]([^'\"]+)['\"]")
 _LOW_RE = re.compile(r"setVideoUrlLow\(['\"]([^'\"]+)['\"]")
 
+_USER_AGENTS = (
+    BROWSER_UA,
+    ("Mozilla/5.0 (Linux; Android 13; POCO M4 Pro) "
+     "AppleWebKit/537.36 (KHTML, like Gecko) "
+     "Chrome/140.0.0.0 Mobile Safari/537.36"),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+     "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+     "Version/17.0 Mobile/15E148 Safari/604.1"),
+)
+_ATTEMPTS = 5
+_CACHE_TTL = 180.0
+_cache: dict[str, tuple[float, dict]] = {}
+
 
 def is_site_url(url: str) -> bool:
     try:
@@ -38,33 +60,30 @@ def is_site_url(url: str) -> bool:
              or parsed.path.startswith("/video-"))
 
 
-async def _fetch(url: str):
+async def _fetch(url: str, user_agent: str = BROWSER_UA):
     timeout = aiohttp.ClientTimeout(total=35)
-    headers = {"User-Agent": BROWSER_UA}
+    headers = {
+        "User-Agent": user_agent,
+        "Accept-Language": "en-US,en;q=0.9",
+    }
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(url, headers=headers) as resp:
             return str(resp.url), await resp.text(errors="replace")
 
 
-async def resolve(url: str) -> dict:
-    final, page = await _fetch(url)
+def _parse(final: str, page: str) -> dict | None:
     if "/video-" not in urlparse(final).path:
-        raise HostError(
-            "XNXX search link didn't lead to a video page "
-            f"(landed on {urlparse(final).path or '/'})")
+        return None
+    hls_match = _HLS_RE.search(page)
+    mp4_match = _HIGH_RE.search(page) or _LOW_RE.search(page)
+    if not hls_match and not mp4_match:
+        return None
     title_match = _TITLE_RE.search(page)
     title = (title_match.group(1).replace("\\'", "'")
              if title_match else "")
     if not title:
         title = re.sub(r"\s*-\s*XNXX\.COM\s*$", "",
                        page_title(page), flags=re.I).strip()
-    hls_match = _HLS_RE.search(page)
-    mp4_match = _HIGH_RE.search(page) or _LOW_RE.search(page)
-    if not hls_match and not mp4_match:
-        # Never hand the canonical page back to yt-dlp — its
-        # fetch from the bot server 404s (2026-12-09).
-        raise HostError(
-            "XNXX page carried no stream link for the bot server")
     return {
         "title": title or "xnxx video",
         "media_url": (hls_match or mp4_match).group(1),
@@ -73,6 +92,36 @@ async def resolve(url: str) -> dict:
         "canonical_url": final,
         "referer": final,
     }
+
+
+async def resolve(url: str) -> dict:
+    cached = _cache.get(url)
+    if cached and time.monotonic() - cached[0] < _CACHE_TTL:
+        return dict(cached[1])
+
+    last_path = "/"
+    for attempt in range(_ATTEMPTS):
+        try:
+            final, page = await _fetch(
+                url, _USER_AGENTS[attempt % len(_USER_AGENTS)])
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            final, page = url, ""
+        last_path = urlparse(final).path or "/"
+        info = _parse(final, page)
+        if info:
+            _cache[url] = (time.monotonic(), dict(info))
+            return info
+        if attempt + 1 < _ATTEMPTS:
+            await asyncio.sleep(0.6)
+
+    if "/video-" not in last_path:
+        raise HostError(
+            "XNXX search link didn't lead to a video page "
+            f"(landed on {last_path})")
+    # Never hand the canonical page back to yt-dlp — its fetch
+    # from the bot server 404s (2026-12-09).
+    raise HostError(
+        "XNXX page carried no stream link for the bot server")
 
 
 async def download(url: str, job_dir: str, progress_cb=None,
