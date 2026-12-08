@@ -1,4 +1,4 @@
-"""XNXX video pages + search-video share links (v1.51.31-34).
+"""XNXX video pages + search-video share links (v1.51.31-35).
 
 The long /search-video/<token>/<hash> links XNXX hands out
 when sharing from search results do not match yt-dlp's XNXX
@@ -17,6 +17,9 @@ setVideoHLS/setVideoUrlHigh on the next, regardless of UA
 (verified 2026-12-09). Resolve therefore retries a few times
 with rotating UAs, and caches a successful resolve briefly so
 the download step reuses it instead of rolling the dice again.
+Retries alone still failed from the bot server, so the retry
+queue also walks the xnxx.tv mirror and the embedframe page,
+which served full player data when xnxx.com did not.
 """
 
 import asyncio
@@ -34,6 +37,7 @@ _TITLE_RE = re.compile(r"setVideoTitle\(['\"]((?:[^'\"\\]|\\.)*)['\"]")
 _HLS_RE = re.compile(r"setVideoHLS\(['\"]([^'\"]+)['\"]")
 _HIGH_RE = re.compile(r"setVideoUrlHigh\(['\"]([^'\"]+)['\"]")
 _LOW_RE = re.compile(r"setVideoUrlLow\(['\"]([^'\"]+)['\"]")
+_VIDEO_ID_RE = re.compile(r"/video-([A-Za-z0-9]+)")
 
 _USER_AGENTS = (
     BROWSER_UA,
@@ -44,7 +48,7 @@ _USER_AGENTS = (
      "AppleWebKit/605.1.15 (KHTML, like Gecko) "
      "Version/17.0 Mobile/15E148 Safari/604.1"),
 )
-_ATTEMPTS = 5
+_ATTEMPTS = 6
 _CACHE_TTL = 180.0
 _cache: dict[str, tuple[float, dict]] = {}
 
@@ -72,7 +76,8 @@ async def _fetch(url: str, user_agent: str = BROWSER_UA):
 
 
 def _parse(final: str, page: str) -> dict | None:
-    if "/video-" not in urlparse(final).path:
+    path = urlparse(final).path
+    if "/video-" not in path and "/embedframe/" not in path:
         return None
     hls_match = _HLS_RE.search(page)
     mp4_match = _HIGH_RE.search(page) or _LOW_RE.search(page)
@@ -100,17 +105,35 @@ async def resolve(url: str) -> dict:
         return dict(cached[1])
 
     last_path = "/"
+    queue = [url]
+    tried = set()
     for attempt in range(_ATTEMPTS):
+        target = queue.pop(0) if queue else url
+        tried.add(target)
         try:
             final, page = await _fetch(
-                url, _USER_AGENTS[attempt % len(_USER_AGENTS)])
+                target, _USER_AGENTS[attempt % len(_USER_AGENTS)])
         except (aiohttp.ClientError, asyncio.TimeoutError):
-            final, page = url, ""
+            final, page = target, ""
         last_path = urlparse(final).path or "/"
         info = _parse(final, page)
         if info:
             _cache[url] = (time.monotonic(), dict(info))
             return info
+        # Queue the mirror + embed routes once the video id is
+        # known (search-video links only reveal it after the
+        # redirect), then keep retrying the original page.
+        id_match = (_VIDEO_ID_RE.search(urlparse(final).path)
+                    or _VIDEO_ID_RE.search(urlparse(url).path))
+        if id_match:
+            video_id = id_match.group(1)
+            for candidate in (
+                    f"https://www.xnxx.tv/video-{video_id}/x",
+                    f"https://www.xnxx.com/embedframe/{video_id}"):
+                if candidate not in tried and candidate not in queue:
+                    queue.append(candidate)
+        if not queue:
+            queue.append(url)
         if attempt + 1 < _ATTEMPTS:
             await asyncio.sleep(0.6)
 
