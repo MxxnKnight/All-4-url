@@ -1,4 +1,4 @@
-"""PornHub video pages — custom extractor (v1.51.30).
+"""PornHub video pages — custom extractor (v1.51.30/36).
 
 yt-dlp has a PornHub extractor, but from the bot server's IP
 PornHub redirects the video page (age/region gate) and yt-dlp
@@ -6,11 +6,11 @@ dies with "Redirection detected; the video may be deleted or
 require login" (moon, 2026-12-09). The same page resolves fine
 from a residential IP.
 
-Fallback stack here: the video page on country subdomains
-(de/fr/es/... — the gate is tied to the www/US route), then
-the embed page, parsing the player's mediaDefinitions JSON.
-Installed pornhub cookies (owner's session) ride along when
-present. Direct MP4 entries win; HLS is the last resort.
+Fallback stack here: www video page and embed first (the
+owner's logged-in cookies are a www session), then country
+subdomains, parsing the player's mediaDefinitions JSON.
+Installed pornhub cookies ride along when present. Direct
+MP4 entries win; HLS is the last resort.
 """
 
 import json
@@ -27,7 +27,7 @@ _HOSTS = ("de", "fr", "es", "it", "nl", "pl", "cz", "jp", "br",
           "mx", "www")
 _AGE_COOKIES = {
     "age_verified": "1",
-    "accessAgeDisclaimerPH": "1",
+    "accessAgeDisclaimerPH": "2",
     "accessAgeDisclaimerUK": "1",
     "accessPH": "1",
     "platform": "pc",
@@ -55,7 +55,12 @@ def _viewkey(url: str) -> str:
 
 
 def _cookie_dict() -> dict:
+    return _cookies_with_count()[0]
+
+
+def _cookies_with_count() -> tuple[dict, int]:
     cookies = dict(_AGE_COOKIES)
+    installed = 0
     try:
         from core.cookies import jar_for_url
         jar = jar_for_url("https://www.pornhub.com/")
@@ -70,9 +75,10 @@ def _cookie_dict() -> dict:
                     parts = line.split("\t")
                     if len(parts) >= 7 and "pornhub.com" in parts[0]:
                         cookies[parts[5]] = parts[6]
+                        installed += 1
     except Exception:
         pass
-    return cookies
+    return cookies, installed
 
 
 def _media_definitions(page: str) -> list:
@@ -135,12 +141,16 @@ async def resolve(url: str) -> dict:
     viewkey = _viewkey(url)
     if not viewkey:
         raise HostError("couldn't find the PornHub viewkey in that link")
-    cookies = _cookie_dict()
+    cookies, installed = _cookies_with_count()
     timeout = aiohttp.ClientTimeout(total=35)
-    pages = [(f"https://{sub}.pornhub.com/view_video.php"
-              f"?viewkey={viewkey}") for sub in _HOSTS]
+    pages = [f"https://www.pornhub.com/view_video.php"
+             f"?viewkey={viewkey}",
+             f"https://www.pornhub.com/embed/{viewkey}"]
+    pages += [(f"https://{sub}.pornhub.com/view_video.php"
+               f"?viewkey={viewkey}") for sub in _HOSTS
+              if sub != "www"]
     pages += [f"https://{sub}.pornhub.com/embed/{viewkey}"
-              for sub in ("www", "de", "fr")]
+              for sub in ("de", "fr")]
     last = "no page carried the player data"
     async with aiohttp.ClientSession(timeout=timeout) as session:
         for page_url in pages:
@@ -175,7 +185,9 @@ async def resolve(url: str) -> dict:
                 "is_playlist": is_playlist,
                 "referer": page_url,
             }
-    raise HostError(f"PornHub wouldn't serve the video page ({last})")
+    raise HostError(
+        f"PornHub wouldn't serve the video page ({last}; "
+        f"{installed} installed cookies sent)")
 
 
 async def download(url: str, job_dir: str, progress_cb=None,
