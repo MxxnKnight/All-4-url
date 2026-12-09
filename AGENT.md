@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.38** (2026-12-09).
+- **Current version: v1.51.39** (2026-12-09).
 
 ## How moon works — the contract
 
@@ -286,6 +286,13 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-10) — v1.51.39
+
+- v1.51.39: tnmr CDN 403s yt-dlp fetcher even with UA/
+  Referer/impersonation; LuluStream HLS now downloads via
+  ffmpeg with browser headers (ffprobe verified live).
+  Tests test_v1549 3/3, test_v1453 17/17.
 
 ## Current status (2026-12-10) — v1.51.38
 

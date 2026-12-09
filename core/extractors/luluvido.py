@@ -22,8 +22,9 @@ How it works, in order:
   4. If it is an HLS master playlist, estimate the size from its
      highest BANDWIDTH x the setup duration, so an over-2 GB
      video is refused before downloading, not after.
-  5. HLS -> yt-dlp downloads the segments and muxes to mp4;
-     a direct mp4 -> the direct engine streams it down.
+  5. HLS -> ffmpeg downloads the segments and muxes to mp4
+     (the CDN 403s yt-dlp's fetcher); a direct mp4 -> the
+     direct engine streams it down.
 
 Clone panels: the same LuluStream code runs on several domains
 (luluvido.com, lulustream.com, lplaygo.com) with the same packed
@@ -56,6 +57,7 @@ core/extractors/site_registry.py — one line, no changes to
 the uploader's resolver chain.
 """
 
+import asyncio
 import os
 import re
 from urllib.parse import urlparse
@@ -299,6 +301,65 @@ async def resolve(url: str) -> dict:
         "may have changed its player")
 
 
+def _ffmpeg_cmd(media_url: str, referer: str, dest: str) -> list[str]:
+    return [
+        "ffmpeg", "-y", "-v", "error",
+        "-headers", f"User-Agent: {BROWSER_UA}\r\n"
+                    f"Referer: {referer}\r\n",
+        "-i", media_url,
+        "-c", "copy", "-movflags", "+faststart",
+        "-progress", "pipe:1", "-nostats", dest,
+    ]
+
+
+async def _download_hls(media_url: str, referer: str, dest: str,
+                        duration: float = 0, progress_cb=None,
+                        cancel_check=None) -> str:
+    """HLS via ffmpeg: the tnmr CDN 403s yt-dlp's fetcher even
+    with browser UA/Referer/impersonation, while ffmpeg with
+    the same headers is served (verified 2026-12-10)."""
+    from core.jobs import JobCancelled
+    proc = await asyncio.create_subprocess_exec(
+        *_ffmpeg_cmd(media_url, referer, dest),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE)
+    try:
+        while True:
+            if cancel_check and cancel_check():
+                proc.kill()
+                raise JobCancelled()
+            try:
+                line = await asyncio.wait_for(
+                    proc.stdout.readline(), timeout=2)
+            except asyncio.TimeoutError:
+                if proc.returncode is not None:
+                    break
+                continue
+            if not line:
+                break
+            text = line.decode(errors="ignore").strip()
+            if progress_cb and duration and \
+                    text.startswith("out_time_ms="):
+                try:
+                    done = int(text.split("=", 1)[1]) / 1_000_000
+                except ValueError:
+                    continue
+                await progress_cb(int(done), int(duration))
+        await proc.wait()
+    except BaseException:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        raise
+    if proc.returncode != 0 or not os.path.isfile(dest) \
+            or os.path.getsize(dest) < 20 * 1024:
+        err = (await proc.stderr.read()).decode(errors="ignore")
+        raise HostError(
+            "ffmpeg couldn't download the lulustream video "
+            f"({err.strip()[-160:] or proc.returncode})")
+    return dest
+
+
 async def download(url: str, job_dir: str, progress_cb=None,
                      cancel_check=None) -> list[str]:
     """Resolve the page and download the video; returns file paths."""
@@ -307,25 +368,11 @@ async def download(url: str, job_dir: str, progress_cb=None,
     media_url = info["media_url"]
     referer = info.get("referer") or url
     if info["is_playlist"]:
-        from core.extractors.ytdlp_engine import download as ytdlp_download
-        paths = await ytdlp_download(media_url, job_dir,
-                                     progress_cb=progress_cb,
-                                     headers={"Referer": referer},
-                                     cancel_check=cancel_check)
-        # Give the file the page's title instead of yt-dlp's
-        # playlist-derived name (subtitles, if any, keep theirs).
-        media = [p for p in paths
-                 if os.path.splitext(p)[1].lower() in (".mp4", ".mkv", ".webm")]
-        if media:
-            ext = os.path.splitext(media[0])[1]
-            dest = os.path.join(job_dir, title + ext)
-            if dest != media[0]:
-                try:
-                    os.rename(media[0], dest)
-                    paths[paths.index(media[0])] = dest
-                except OSError:
-                    pass
-        return paths
+        dest = os.path.join(job_dir, title + ".mp4")
+        return [await _download_hls(
+            media_url, referer, dest,
+            duration=info.get("duration") or 0,
+            progress_cb=progress_cb, cancel_check=cancel_check)]
     ext = os.path.splitext(urlparse(media_url).path)[1].lower() or ".mp4"
     return [await download_file(media_url, job_dir, progress_cb=progress_cb,
                                 filename=title + ext,
