@@ -313,7 +313,8 @@ def _ffmpeg_cmd(media_url: str, referer: str, dest: str) -> list[str]:
 
 
 async def _download_hls(media_url: str, referer: str, dest: str,
-                        duration: float = 0, progress_cb=None,
+                        duration: float = 0, approx_size: int = 0,
+                        progress_cb=None,
                         cancel_check=None) -> str:
     """HLS via ffmpeg: the tnmr CDN 403s yt-dlp's fetcher even
     with browser UA/Referer/impersonation, while ffmpeg with
@@ -338,13 +339,16 @@ async def _download_hls(media_url: str, referer: str, dest: str,
             if not line:
                 break
             text = line.decode(errors="ignore").strip()
-            if progress_cb and duration and \
-                    text.startswith("out_time_ms="):
+            # progress_cb speaks bytes. ffmpeg's total_size is
+            # the real byte count; out_time is seconds and must
+            # never be reported as bytes (210s showed as 210 B).
+            if progress_cb and text.startswith("total_size="):
                 try:
-                    done = int(text.split("=", 1)[1]) / 1_000_000
+                    size = int(text.split("=", 1)[1])
                 except ValueError:
                     continue
-                await progress_cb(int(done), int(duration))
+                if size > 0:
+                    await progress_cb(size, approx_size or size)
         await proc.wait()
     except BaseException:
         if proc.returncode is None:
@@ -372,6 +376,7 @@ async def download(url: str, job_dir: str, progress_cb=None,
         return [await _download_hls(
             media_url, referer, dest,
             duration=info.get("duration") or 0,
+            approx_size=info.get("approx_size") or 0,
             progress_cb=progress_cb, cancel_check=cancel_check)]
     ext = os.path.splitext(urlparse(media_url).path)[1].lower() or ".mp4"
     return [await download_file(media_url, job_dir, progress_cb=progress_cb,
