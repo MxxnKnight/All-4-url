@@ -60,7 +60,8 @@ the uploader's resolver chain.
 import asyncio
 import os
 import re
-from urllib.parse import urlparse
+import shutil
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 
@@ -301,6 +302,43 @@ async def resolve(url: str) -> dict:
         "may have changed its player")
 
 
+def _best_variant(master_text: str, master_url: str) -> str | None:
+    best, best_bw, pending_bw = None, -1, 0
+    for raw in master_text.splitlines():
+        line = raw.strip()
+        if line.startswith("#EXT-X-STREAM-INF"):
+            m = re.search(r"BANDWIDTH=(\d+)", line)
+            pending_bw = int(m.group(1)) if m else 0
+        elif line and not line.startswith("#"):
+            if pending_bw >= best_bw:
+                best, best_bw = urljoin(master_url, line), pending_bw
+            pending_bw = 0
+    return best
+
+
+def _rewrite_playlist(text: str, base_url: str):
+    """Localise a variant playlist: returns (text, segment URLs,
+    key URL or None). Segment lines become segNNNNN.ts names and
+    the AES key URI becomes key.bin, so ffmpeg can decrypt and
+    remux from disk after a parallel segment download."""
+    out, segments, key_url = [], [], None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("#EXT-X-KEY"):
+            m = re.search(r'URI="([^"]+)"', line)
+            if m:
+                key_url = urljoin(base_url, m.group(1))
+                line = line[:m.start(1)] + "key.bin" + line[m.end(1):]
+            out.append(line)
+        elif line and not line.startswith("#"):
+            name = f"seg{len(segments):05d}.ts"
+            segments.append(urljoin(base_url, line))
+            out.append(name)
+        else:
+            out.append(raw)
+    return "\n".join(out) + "\n", segments, key_url
+
+
 def _ffmpeg_cmd(media_url: str, referer: str, dest: str) -> list[str]:
     return [
         "ffmpeg", "-y", "-v", "error",
@@ -312,6 +350,107 @@ def _ffmpeg_cmd(media_url: str, referer: str, dest: str) -> list[str]:
     ]
 
 
+async def _download_hls_parallel(media_url: str, referer: str,
+                                 dest: str, approx_size: int = 0,
+                                 progress_cb=None,
+                                 cancel_check=None) -> str:
+    """8-connection segment download, then local ffmpeg remux.
+
+    One ffmpeg connection gets throttled to ~170 KB/s by the
+    tnmr CDN from the bot host; parallel segment fetches beat
+    the per-connection cap. Segments stay AES-encrypted on
+    disk — the localised playlist points ffmpeg at the local
+    key file, so no crypto code lives here.
+    """
+    from core.jobs import JobCancelled
+    headers = {"User-Agent": BROWSER_UA, "Referer": referer}
+    timeout = aiohttp.ClientTimeout(total=None, connect=30,
+                                    sock_read=120)
+    seg_dir = dest + ".hls"
+    os.makedirs(seg_dir, exist_ok=True)
+    done_bytes = 0
+    try:
+        async with aiohttp.ClientSession(
+                headers=headers, timeout=timeout,
+                trust_env=True) as session:
+            async def fetch_text(url):
+                async with session.get(url) as resp:
+                    if resp.status != 200:
+                        raise HostError(f"playlist HTTP {resp.status}")
+                    return await resp.text()
+
+            master = await fetch_text(media_url)
+            variant_url = _best_variant(master, media_url)
+            if variant_url:
+                variant = await fetch_text(variant_url)
+            else:
+                variant_url, variant = media_url, master
+            local_text, segments, key_url = _rewrite_playlist(
+                variant, variant_url)
+            if not segments:
+                raise HostError("playlist carried no segments")
+
+            async def fetch_file(url, path):
+                nonlocal done_bytes
+                last = None
+                for _ in range(3):
+                    if cancel_check and cancel_check():
+                        raise JobCancelled()
+                    try:
+                        async with session.get(url) as resp:
+                            if resp.status != 200:
+                                raise HostError(
+                                    f"segment HTTP {resp.status}")
+                            with open(path, "wb") as fh:
+                                async for chunk in \
+                                        resp.content.iter_chunked(262144):
+                                    fh.write(chunk)
+                                    done_bytes += len(chunk)
+                                    if progress_cb:
+                                        await progress_cb(
+                                            done_bytes,
+                                            approx_size or done_bytes)
+                        return
+                    except JobCancelled:
+                        raise
+                    except Exception as exc:  # retry the segment
+                        last = exc
+                        await asyncio.sleep(1)
+                raise HostError(f"segment download failed: {last}")
+
+            if key_url:
+                await fetch_file(key_url,
+                                 os.path.join(seg_dir, "key.bin"))
+            sem = asyncio.Semaphore(8)
+
+            async def fetch_seg(i, url):
+                async with sem:
+                    await fetch_file(
+                        url, os.path.join(seg_dir, f"seg{i:05d}.ts"))
+
+            await asyncio.gather(*(
+                fetch_seg(i, u) for i, u in enumerate(segments)))
+        playlist = os.path.join(seg_dir, "index.m3u8")
+        with open(playlist, "w") as fh:
+            fh.write(local_text)
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-v", "error",
+            "-allowed_extensions", "ALL",
+            "-i", playlist, "-c", "copy",
+            "-movflags", "+faststart", dest,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE)
+        _, err = await proc.communicate()
+        if proc.returncode != 0 or not os.path.isfile(dest) \
+                or os.path.getsize(dest) < 20 * 1024:
+            raise HostError(
+                "ffmpeg couldn't remux the lulustream video "
+                f"({err.decode(errors='ignore').strip()[-160:]})")
+        return dest
+    finally:
+        shutil.rmtree(seg_dir, ignore_errors=True)
+
+
 async def _download_hls(media_url: str, referer: str, dest: str,
                         duration: float = 0, approx_size: int = 0,
                         progress_cb=None,
@@ -320,6 +459,14 @@ async def _download_hls(media_url: str, referer: str, dest: str,
     with browser UA/Referer/impersonation, while ffmpeg with
     the same headers is served (verified 2026-12-10)."""
     from core.jobs import JobCancelled
+    try:
+        return await _download_hls_parallel(
+            media_url, referer, dest, approx_size=approx_size,
+            progress_cb=progress_cb, cancel_check=cancel_check)
+    except JobCancelled:
+        raise
+    except Exception:
+        pass  # fall through to single-connection ffmpeg
     proc = await asyncio.create_subprocess_exec(
         *_ffmpeg_cmd(media_url, referer, dest),
         stdout=asyncio.subprocess.PIPE,
