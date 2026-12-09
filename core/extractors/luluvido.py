@@ -35,6 +35,13 @@ giving up. Verified on a real lplaygo.com link (2026-11-18): the
 `/d/` page is a 13 KB shell, its `/e/` iframe carries the packed
 jwplayer, and the unpacked master.m3u8 answers 200 #EXTM3U.
 
+Raw CDN playlist links (*.tnmr.org / *.cdn-tnmr.org
+/hls2/.../<code>_h/*.m3u8, copied from 1DM) are IP-locked to
+the phone that extracted them — the bot gets 403. The file
+code sits in the path, so those links route back through the
+panel page and mint a fresh playlist for the bot's IP
+(2026-12-10).
+
 Fragility, stated plainly: this extractor reads the site's
 player code, so if the panel changes its player (different
 packer, different player, a captcha in front of the page),
@@ -72,8 +79,19 @@ _PAGE_SHAPES = ("{url}", "{origin}/e/{code}", "{origin}/d/{code}",
                 "{origin}/{code}")
 
 
+def _is_cdn_playlist(url: str) -> bool:
+    parsed = urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    return (host == "tnmr.org" or host.endswith(".tnmr.org")
+            or host == "cdn-tnmr.org"
+            or host.endswith(".cdn-tnmr.org")) \
+        and "/hls2/" in parsed.path \
+        and parsed.path.lower().endswith(".m3u8")
+
+
 def is_site_url(url: str) -> bool:
-    return (urlparse(url).netloc or "").lower() in HOSTS
+    return (urlparse(url).netloc or "").lower() in HOSTS \
+        or _is_cdn_playlist(url)
 
 
 def _origin(url: str) -> str:
@@ -82,6 +100,12 @@ def _origin(url: str) -> str:
 
 
 def _file_code(url: str) -> str:
+    if _is_cdn_playlist(url):
+        match = re.search(r"/hls2/(?:[^/]+/)*([A-Za-z0-9]+)_h/",
+                          urlparse(url).path)
+        if match:
+            return match.group(1)
+        raise HostError("that lulustream CDN link has no file code in it")
     parts = [p for p in urlparse(url).path.strip("/").split("/") if p]
     if not parts:
         raise HostError("that lulustream link has no file code in it")
@@ -226,10 +250,15 @@ _GENERIC_TITLES = {"loading...", "loading", "play", "video", "player",
 async def resolve(url: str) -> dict:
     """Return {title, media_url, approx_size, is_playlist}."""
     code = _file_code(url)
-    origin = _origin(url)
+    # A raw CDN playlist has no panel origin — mint a fresh
+    # playlist from the panel page instead of using the
+    # phone-IP-locked one.
+    origin = ("https://lulustream.com" if _is_cdn_playlist(url)
+              else _origin(url))
     tried = []
     best_title = ""
-    for shape in _PAGE_SHAPES:
+    shapes = _PAGE_SHAPES[1:] if _is_cdn_playlist(url) else _PAGE_SHAPES
+    for shape in shapes:
         page_url = shape.format(url=url, origin=origin, code=code)
         if page_url in tried:
             continue
