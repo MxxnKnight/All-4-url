@@ -10,7 +10,7 @@ services:
     instance_type: nano          # the free instance is enough
     build:
       type: dockerfile
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.koyeb
     routes:
       - path: /
         port: 8080
@@ -24,11 +24,19 @@ services:
     env:
       - key: PORT
         value: "8080"            # Koyeb injects this too; kept explicit
+      - key: LOW_RESOURCE
+        value: "1"               # nano mode: 1 job, no Chromium, small caps
+      - key: MAX_JOBS
+        value: "1"
+      - key: OUTBOUND_CAP_GB
+        value: "100"             # Koyeb free outbound allowance
+      - key: BASE_URL
+        value: "https://splendid-dorothea-adarshdarsh-de7fd969.koyeb.app"
       # Fill the rest in the Koyeb dashboard (Environment variables):
       # API_ID, API_HASH, BOT_TOKEN, OWNER_ID,
       # SESSION_STRING (optional, restricted downloader),
       # STORAGE_CHANNEL_ID + BASE_URL (file-to-link),
-      # DB_URI + DB_NAME (optional, MongoDB for sudo users + stats),
+      # UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN (settings/cookies),
       # TERABOX_NDUS (optional, Terabox links)
       - key: API_ID
         value: ""

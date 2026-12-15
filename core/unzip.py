@@ -70,6 +70,7 @@ import shutil
 import subprocess
 import zipfile
 
+import config
 from core.utils import human_bytes
 
 #: A zip file itself may not be bigger than this. 20 GB matches
@@ -81,12 +82,12 @@ from core.utils import human_bytes
 #: are ones the bot assembled itself: /joinzip joins split
 #: archives on disk, and a 10 GB movie zip is the whole point
 #: of that command (v1.40.0 raised this from 2 GB for it).
-MAX_ZIP_BYTES = 20 * 1024 * 1024 * 1024
+MAX_ZIP_BYTES = (700 if config.LOW_RESOURCE else 20 * 1024) * 1024 * 1024
 #: All extracted (and sent) files together may not exceed this.
 #: This is now a bandwidth/time guard, NOT a disk guard —
 #: one-by-one extraction never holds the total on disk.
 #: 20 GB matches the byte-split total cap.
-MAX_EXTRACT_BYTES = 20 * 1024 * 1024 * 1024
+MAX_EXTRACT_BYTES = (1200 if config.LOW_RESOURCE else 20 * 1024) * 1024 * 1024
 #: At most this many files out of one zip. Count alone was a bad
 #: rule on its own: a 10 MB zip with 65 tiny files is easy, a
 #: 1 GB zip with 65 huge files is hard — so total (20 GB) and
@@ -96,7 +97,7 @@ MAX_EXTRACT_BYTES = 20 * 1024 * 1024 * 1024
 #: 1000 covers the owner's many-file zips with room to spare,
 #: while still refusing absurd 1000+ file jobs that would flood
 #: the chat for hours.
-MAX_EXTRACT_FILES = 1000
+MAX_EXTRACT_FILES = 500 if config.LOW_RESOURCE else 1000
 #: Free disk that must remain after extracting one entry
 #: (same margin the upage uploader reserves).
 HEADROOM_BYTES = 256 * 1024 * 1024

@@ -44,7 +44,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # --- Telegram credentials (required) -------------------------------------
 #: Release version (shown in /start and the control panel).
-BOT_VERSION = "1.51.41"
+BOT_VERSION = "1.51.42"
 API_ID = _int("API_ID")
 API_HASH = (os.environ.get("API_HASH") or "").strip()
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
@@ -175,6 +175,14 @@ COOKIES_FILE = os.environ.get("COOKIES_FILE") or os.path.join(BASE_DIR, "cookies
 # monthly outbound guard still pauses new jobs at 95% of cap.
 MAX_JOBS = max(1, _int("MAX_JOBS", 4))
 
+# LOW_RESOURCE=1: small-host mode (Koyeb free nano: 512 MB RAM,
+# 0.1 vCPU, 2 GB disk, after HF disabled the Space 2026-12-16).
+# One job at a time, no headless Chromium, smaller disk caps
+# (core/unzip.py, core/collect.py read this flag).
+LOW_RESOURCE = os.environ.get("LOW_RESOURCE", "").strip() in ("1", "true", "yes")
+if LOW_RESOURCE:
+    MAX_JOBS = 1
+
 # Safety ceiling for a single file, in bytes. Telegram bot uploads are
 # limited to 2 GB anyway; keep a little headroom below that.
 MAX_FILE_SIZE = _int("MAX_FILE_SIZE", 2_000_000_000)
@@ -217,7 +225,7 @@ PARALLEL_DOWNLOADS = _int("PARALLEL_DOWNLOADS", 1) != 0
 # parts (2x on disk), so the total cap stays well under the host's
 # disk (50 GB on HF).
 SPLIT_PART_BYTES = max(100_000_000, _int("SPLIT_PART_BYTES", 1_950_000_000))
-SPLIT_MAX_TOTAL_GB = max(1, _int("SPLIT_MAX_TOTAL_GB", 20))
+SPLIT_MAX_TOTAL_GB = max(1, _int("SPLIT_MAX_TOTAL_GB", 2 if LOW_RESOURCE else 20))
 SPLIT_MAX_TOTAL_BYTES = SPLIT_MAX_TOTAL_GB * 1000 * 1000 * 1000
 
 # Biggest message range a single /batch may expand (first-link..last-link).

@@ -51,7 +51,7 @@ discontinued), aiohttp, yt-dlp, gallery-dl, ffmpeg, MongoDB (motor) when
   Docs-only commits do NOT bump the version. On startup the bot sends a
   "Bot updated to vX.Y.Z" notice to the owner + sudo users once per version
   (`core/version_notify.py`) — so a version bump is also a user notification.
-- **Current version: v1.51.41** (2026-12-09).
+- **Current version: v1.51.42** (2026-12-09).
 
 ## How moon works — the contract
 
@@ -286,6 +286,15 @@ returns `"done" | "pending" | "failed" | "blocked"`.
   on _run_links, then _job_label, instead of url_handler).
 - Check `git status` before committing; never commit secrets, `data/`
   runtime files, or `__pycache__`.
+
+## Current status (2026-12-16) — v1.51.42
+
+- HF Space Adak2b5/Strom DISABLED 2026-12-16 (content
+  policy; rootel too). Moving back to old Koyeb free nano.
+- v1.51.42 LOW_RESOURCE=1 mode: MAX_JOBS 1, browser engine
+  off, unzip caps 700MB/1.2GB/500 files, collect 1.2GB,
+  split total 2GB. Dockerfile.koyeb skips Chromium.
+  Tests test_v1552 4/4, test_v1453 17/17.
 
 ## Current status (2026-12-10) — v1.51.41
 

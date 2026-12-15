@@ -60,7 +60,7 @@ from core.webserver import get_bot
 COLLECT_TTL = 86400
 #: Just under the splitter's 20 GB total cap, so a finished
 #: collection can always be sent (split into parts if needed).
-MAX_COLLECT_TOTAL = 19_000_000_000
+MAX_COLLECT_TOTAL = 1_200_000_000 if config.LOW_RESOURCE else 19_000_000_000
 #: Free disk that must remain after an append.
 _DISK_HEADROOM = 256 * 1024 * 1024
 

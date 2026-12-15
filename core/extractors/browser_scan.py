@@ -44,13 +44,14 @@ import asyncio
 import re
 from urllib.parse import urlparse
 
+import config
 from core.extractors import player_scan
 from core.extractors.direct import BROWSER_UA
 from core.jobs import JobCancelled
 
 try:
     from playwright.async_api import async_playwright
-    BROWSER_AVAILABLE = True
+    BROWSER_AVAILABLE = not config.LOW_RESOURCE
 except ImportError:
     async_playwright = None  # type: ignore
     BROWSER_AVAILABLE = False
