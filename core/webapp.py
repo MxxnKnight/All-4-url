@@ -145,7 +145,7 @@ def _state_payload() -> dict:
     return {
         "ok": True,
         "version": config.BOT_VERSION,
-        "storage": ("Upstash Redis" if db.enabled()
+        "storage": (db.backend_name() if db.enabled()
                     else "local files — no database"),
         "uptime": int(snap["uptime"]),
         "session": bool(config.SESSION_STRING),

@@ -44,7 +44,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # --- Telegram credentials (required) -------------------------------------
 #: Release version (shown in /start and the control panel).
-BOT_VERSION = "1.51.42"
+BOT_VERSION = "1.51.43"
 API_ID = _int("API_ID")
 API_HASH = (os.environ.get("API_HASH") or "").strip()
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
@@ -74,6 +74,12 @@ SESSION_STRING = (os.environ.get("SESSION_STRING") or "").strip()
 # is blocked (v1.51.17 replaces the old MongoDB backend, which could
 # never connect from the Space). Leave both empty to keep using the
 # local JSON files instead.
+# MongoDB (v1.51.43, back beside Upstash): DB_URI set = Mongo is
+# tried FIRST (Koyeb/VPS, all ports open; old collections sudo/
+# usage/cookies/settings are read as-is). If Mongo is unset or
+# unreachable, Upstash below is the fallback (HF, port 443 only).
+DB_URI = (os.environ.get("DB_URI") or "").strip()
+DB_NAME = (os.environ.get("DB_NAME") or "all4url").strip() or "all4url"
 UPSTASH_REDIS_REST_URL = (os.environ.get("UPSTASH_REDIS_REST_URL")
                           or "").strip()
 UPSTASH_REDIS_REST_TOKEN = (os.environ.get("UPSTASH_REDIS_REST_TOKEN")

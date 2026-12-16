@@ -1,4 +1,4 @@
-"""Upstash Redis storage (optional, recommended).
+"""Database storage: MongoDB first, Upstash Redis fallback.
 
 Enabled when UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are
 both set. The bot talks to Redis over Upstash's REST API — plain
@@ -44,6 +44,9 @@ _TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 _MISSING = object()
 _enabled = False
+_backend = ""  # "mongo" | "upstash" | ""
+_client = None
+_mdb = None
 
 # Key layout (see module docstring).
 _K_SUDO = "a4u:sudo"
@@ -54,6 +57,19 @@ _K_SETTINGS = "a4u:settings"
 
 def enabled() -> bool:
     return _enabled
+
+
+def backend_name() -> str:
+    return {"mongo": "MongoDB (%s)" % config.DB_NAME,
+            "upstash": "Upstash Redis"}.get(_backend, "local files")
+
+
+def _uri_host(uri: str) -> str:
+    try:
+        rest = uri.split("://", 1)[-1].rsplit("@", 1)[-1]
+        return rest.split("/")[0].split("?")[0] or "?"
+    except Exception:
+        return "?"
 
 
 def _rest_host() -> str:
@@ -115,9 +131,9 @@ async def _set_json(key: str, value) -> bool:
     return bool(ok and result == "OK")
 
 
-async def init() -> bool:
-    """Ping the database. Returns True when Redis is usable."""
-    global _enabled
+async def _init_upstash() -> bool:
+    """Ping Upstash. Returns True when Redis is usable."""
+    global _enabled, _backend
     if not config.UPSTASH_REDIS_REST_URL or not config.UPSTASH_REDIS_REST_TOKEN:
         log.info("UPSTASH_REDIS_REST_URL/TOKEN not set — local JSON "
                  "storage (Telegram backups ON)")
@@ -127,6 +143,7 @@ async def init() -> bool:
     ok, result = await _http("GET", "/ping")
     if ok and result == "PONG":
         _enabled = True
+        _backend = "upstash"
         log.info("✅ Upstash Redis connected — sudo/usage/cookies/"
                  "settings live in Redis; Telegram backups OFF")
         return True
@@ -134,6 +151,130 @@ async def init() -> bool:
                 "local files; Telegram backups ON.")
     _enabled = False
     return False
+
+
+async def _init_mongo() -> bool:
+    global _enabled, _backend, _client, _mdb
+    if not config.DB_URI:
+        return False
+    log.info("DB_URI set (host: %s, database: %s) — connecting…",
+             _uri_host(config.DB_URI), config.DB_NAME)
+    try:
+        from motor.motor_asyncio import AsyncIOMotorClient
+    except ImportError:
+        log.warning("⚠️ motor not installed — skipping MongoDB")
+        return False
+    try:
+        _client = AsyncIOMotorClient(config.DB_URI,
+                                     serverSelectionTimeoutMS=5000)
+        await _client.admin.command("ping")
+        _mdb = _client[config.DB_NAME]
+        _enabled = True
+        _backend = "mongo"
+        log.info("✅ MongoDB connected (database: %s) — sudo/usage/"
+                 "cookies/settings live in MongoDB; Telegram backups OFF",
+                 config.DB_NAME)
+        return True
+    except Exception as exc:
+        log.warning("⚠️ MongoDB NOT connected (%s) — trying Upstash/"
+                    "local files. Atlas: resume a paused cluster and "
+                    "allow the host IPs (0.0.0.0/0 for Koyeb).", exc)
+        _client, _mdb = None, None
+        return False
+
+
+async def init() -> bool:
+    """MongoDB first (DB_URI), Upstash fallback, else local files."""
+    if await _init_mongo():
+        return True
+    return await _init_upstash()
+
+
+# --- MongoDB implementations (old collection layout, pre-v1.51.17) ---
+
+async def _mongo_load_sudo_ids():
+    try:
+        doc = await _mdb["sudo"].find_one({"_id": "runtime"})
+        if doc and isinstance(doc.get("ids"), list):
+            return {int(x) for x in doc["ids"]}
+        return set()
+    except Exception as exc:
+        log.warning("mongo sudo load failed: %s", exc)
+    return None
+
+
+async def _mongo_save_sudo_ids(ids) -> None:
+    try:
+        await _mdb["sudo"].replace_one(
+            {"_id": "runtime"},
+            {"_id": "runtime", "ids": sorted(int(x) for x in ids)},
+            upsert=True)
+    except Exception as exc:
+        log.warning("mongo sudo save failed: %s", exc)
+
+
+async def _mongo_load_usage():
+    try:
+        out = {}
+        async for doc in _mdb["usage"].find({}):
+            out[doc["_id"]] = doc
+        return out
+    except Exception as exc:
+        log.warning("mongo usage load failed: %s", exc)
+    return None
+
+
+async def _mongo_inc_usage(buckets: dict) -> bool:
+    try:
+        for bucket, fields in buckets.items():
+            if fields:
+                await _mdb["usage"].update_one(
+                    {"_id": bucket}, {"$inc": fields}, upsert=True)
+        return True
+    except Exception as exc:
+        log.warning("mongo usage write failed: %s", exc)
+    return False
+
+
+async def _mongo_load_cookies():
+    try:
+        out = {}
+        async for doc in _mdb["cookies"].find({}):
+            text = doc.get("text")
+            if isinstance(text, str) and text:
+                out[str(doc["_id"])] = text
+        return out
+    except Exception as exc:
+        log.warning("mongo cookies load failed: %s", exc)
+    return None
+
+
+async def _mongo_save_cookie(platform: str, text: str) -> None:
+    try:
+        await _mdb["cookies"].replace_one(
+            {"_id": platform}, {"_id": platform, "text": text},
+            upsert=True)
+    except Exception as exc:
+        log.warning("mongo cookie save failed: %s", exc)
+
+
+async def _mongo_load_settings():
+    try:
+        doc = await _mdb["settings"].find_one({"_id": "bot"})
+        if doc:
+            return {k: v for k, v in doc.items() if k != "_id"}
+        return {}
+    except Exception as exc:
+        log.warning("mongo settings load failed: %s", exc)
+    return None
+
+
+async def _mongo_save_setting(key: str, value) -> None:
+    try:
+        await _mdb["settings"].update_one(
+            {"_id": "bot"}, {"$set": {key: value}}, upsert=True)
+    except Exception as exc:
+        log.warning("mongo setting save failed: %s", exc)
 
 
 def schedule(coro) -> None:
@@ -158,6 +299,8 @@ async def load_sudo_ids():
     """Runtime sudo ids from Redis, or None when unavailable."""
     if not _enabled:
         return None
+    if _backend == "mongo":
+        return await _mongo_load_sudo_ids()
     value = await _get_json(_K_SUDO)
     if value is None:
         return None
@@ -171,6 +314,9 @@ async def load_sudo_ids():
 
 async def save_sudo_ids(ids) -> None:
     if not _enabled:
+        return
+    if _backend == "mongo":
+        await _mongo_save_sudo_ids(ids)
         return
     try:
         await _set_json(_K_SUDO, sorted(int(x) for x in ids))
@@ -186,6 +332,8 @@ async def load_usage():
     up, exactly like the old Mongo backend did)."""
     if not _enabled:
         return None
+    if _backend == "mongo":
+        return await _mongo_load_usage()
     value = await _get_json(_K_USAGE)
     if value is None:
         return None
@@ -216,6 +364,8 @@ async def inc_usage(buckets: dict) -> bool:
     True if written."""
     if not _enabled or not buckets:
         return False
+    if _backend == "mongo":
+        return await _mongo_inc_usage(buckets)
     try:
         value = await _get_json(_K_USAGE)
         if value is None:
@@ -242,6 +392,8 @@ async def load_cookies():
     """{platform: netscape_text} from Redis, or None when unavailable."""
     if not _enabled:
         return None
+    if _backend == "mongo":
+        return await _mongo_load_cookies()
     value = await _get_json(_K_COOKIES)
     if value is None:
         return None
@@ -255,6 +407,9 @@ async def load_cookies():
 
 async def save_cookie(platform: str, text: str) -> None:
     if not _enabled:
+        return
+    if _backend == "mongo":
+        await _mongo_save_cookie(platform, text)
         return
     try:
         value = await _get_json(_K_COOKIES)
@@ -273,6 +428,8 @@ async def load_settings():
     """Bot settings dict (upload destinations, ...) or None."""
     if not _enabled:
         return None
+    if _backend == "mongo":
+        return await _mongo_load_settings()
     value = await _get_json(_K_SETTINGS)
     if value is None:
         return None
@@ -283,6 +440,9 @@ async def load_settings():
 
 async def save_setting(key: str, value) -> None:
     if not _enabled:
+        return
+    if _backend == "mongo":
+        await _mongo_save_setting(key, value)
         return
     try:
         current = await _get_json(_K_SETTINGS)
@@ -298,5 +458,9 @@ async def save_setting(key: str, value) -> None:
 async def close() -> None:
     """Mark the backend down (REST calls are per-request; there is no
     connection to close)."""
-    global _enabled
+    global _enabled, _backend, _client, _mdb
+    if _client is not None:
+        _client.close()
+    _client, _mdb = None, None
     _enabled = False
+    _backend = ""

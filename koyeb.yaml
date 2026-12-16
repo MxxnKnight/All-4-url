@@ -36,7 +36,7 @@ services:
       # API_ID, API_HASH, BOT_TOKEN, OWNER_ID,
       # SESSION_STRING (optional, restricted downloader),
       # STORAGE_CHANNEL_ID + BASE_URL (file-to-link),
-      # UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN (settings/cookies),
+      # DB_URI + DB_NAME (Mongo, primary) and/or UPSTASH vars (fallback),
       # TERABOX_NDUS (optional, Terabox links)
       - key: API_ID
         value: ""

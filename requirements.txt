@@ -26,3 +26,5 @@ Pillow
 # AES for the transfer.it extractor (core/extractors/transferit.py):
 # node filenames live in AES-CBC-encrypted attrs blobs.
 pycryptodome>=3.24.0
+# MongoDB backend (core/db.py, DB_URI) beside Upstash.
+motor
