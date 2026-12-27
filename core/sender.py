@@ -465,11 +465,27 @@ async def send_file(client, chat_id: int, path: str, caption: str = "",
             except OSError:
                 pass
     elif kind == "photo":
-        sent = await _with_flood_retry(
-            lambda: client.send_photo(chat_id, path, caption=caption,
-                                      progress=progress,
-                                      reply_markup=reply_markup),
-            editor)
+        photo_path, photo_temp = await run_blocking(
+            _telegram_photo, path)
+        try:
+            if photo_path is None:
+                sent = await _with_flood_retry(
+                    lambda: client.send_document(
+                        chat_id, path, caption=caption,
+                        progress=progress, reply_markup=reply_markup),
+                    editor)
+            else:
+                sent = await _with_flood_retry(
+                    lambda: client.send_photo(
+                        chat_id, photo_path, caption=caption,
+                        progress=progress, reply_markup=reply_markup),
+                    editor)
+        finally:
+            if photo_temp:
+                try:
+                    os.remove(photo_temp)
+                except OSError:
+                    pass
     elif kind == "audio":
         sent = await _with_flood_retry(
             lambda: client.send_audio(chat_id, path, caption=caption,
@@ -488,6 +504,48 @@ async def send_file(client, chat_id: int, path: str, caption: str = "",
     if sent is None and job is not None and job.cancelled:
         raise JobCancelled()
     return sent
+
+
+def _telegram_photo(path: str):
+    """(sendable_path, temp_to_delete) for a photo upload.
+
+    Telegram photos accept only JPEG/PNG bytes with a matching
+    extension; Discord and friends serve .webp/.avif/.bmp (and
+    sometimes JPEG bytes under a wrong name), which Telegram
+    rejects with PHOTO_EXT_INVALID. Sniff the real format with
+    Pillow: JPEG/PNG pass through (renamed copy if the extension
+    lies), anything else converts to JPEG. (None, None) when the
+    file is not a readable image — caller sends it as document.
+    """
+    try:
+        from PIL import Image
+        with Image.open(path) as img:
+            fmt = (img.format or "").upper()
+            ext = os.path.splitext(path)[1].lower()
+            if fmt == "JPEG" and ext in (".jpg", ".jpeg"):
+                return path, None
+            if fmt == "PNG" and ext == ".png":
+                return path, None
+            base = os.path.splitext(path)[0]
+            if fmt in ("JPEG", "PNG"):
+                out = base + (".jpg" if fmt == "JPEG" else ".png")
+                if os.path.abspath(out) == os.path.abspath(path):
+                    return path, None
+                with open(path, "rb") as src, open(out, "wb") as dst:
+                    dst.write(src.read())
+                return out, out
+            img.seek(0)
+            frame = img.convert("RGBA") if img.mode in (
+                "RGBA", "LA", "P") else img.convert("RGB")
+            if frame.mode == "RGBA":
+                bg = Image.new("RGB", frame.size, (255, 255, 255))
+                bg.paste(frame, mask=frame.split()[3])
+                frame = bg
+            out = base + ".tg.jpg"
+            frame.save(out, "JPEG", quality=95)
+            return out, out
+    except Exception:
+        return None, None
 
 
 async def _attach_mediainfo_button(sent) -> None:
@@ -634,9 +692,12 @@ async def send_files(client, chat_id: int, paths: list[str], caption: str = "",
             if sent is not None:
                 sent_all.append(sent)
         else:
+            prepared = [await run_blocking(_telegram_photo, p)
+                        for p in chunk]
             media = [
-                InputMediaPhoto(p, caption=caption if (first and j == 0) else "")
-                for j, p in enumerate(chunk)
+                InputMediaPhoto(pp or p,
+                                caption=caption if (first and j == 0) else "")
+                for j, (p, (pp, _t)) in enumerate(zip(chunk, prepared))
             ]
 
             def _send_group(media=media):
@@ -652,7 +713,15 @@ async def send_files(client, chat_id: int, paths: list[str], caption: str = "",
                 return client.send_media_group(chat_id, media,
                                                progress=group_progress)
 
-            group = await _with_flood_retry(_send_group, group_editor)
+            try:
+                group = await _with_flood_retry(_send_group, group_editor)
+            finally:
+                for _pp, temp in prepared:
+                    if temp:
+                        try:
+                            os.remove(temp)
+                        except OSError:
+                            pass
             if group:
                 sent_all.extend(group)
             # Final correction: the per-file wrapper can under-count
